@@ -8,6 +8,7 @@ from typing import Sequence, Union
 
 from alembic import op
 import sqlalchemy as sa
+from sqlalchemy.dialects import postgresql
 
 
 revision: str = "d2e3f4a5b6c7"
@@ -24,8 +25,8 @@ def upgrade() -> None:
         sa.Column("face_opted_out", sa.Boolean(), server_default=sa.text("false"), nullable=False),
     )
 
-    rereg_status = sa.Enum("pending", "approved", "rejected", name="reregistrationstatus")
-    rereg_status.create(op.get_bind(), checkfirst=True)
+    postgresql.ENUM("pending", "approved", "rejected", name="reregistrationstatus").create(op.get_bind(), checkfirst=True)
+    rereg_status = postgresql.ENUM("pending", "approved", "rejected", name="reregistrationstatus", create_type=False)
     op.create_table(
         "face_reregistration_requests",
         sa.Column("id", sa.Integer(), nullable=False),

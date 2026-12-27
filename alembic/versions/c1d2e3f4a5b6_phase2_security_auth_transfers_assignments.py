@@ -8,6 +8,7 @@ from typing import Sequence, Union
 
 from alembic import op
 import sqlalchemy as sa
+from sqlalchemy.dialects import postgresql
 
 
 revision: str = "c1d2e3f4a5b6"
@@ -41,8 +42,8 @@ def upgrade() -> None:
     op.create_index("ix_refresh_tokens_family_id", "refresh_tokens", ["family_id"], unique=False)
 
     # student_transfers approval workflow
-    transfer_status = sa.Enum("pending", "approved", "rejected", name="transferstatus")
-    transfer_status.create(op.get_bind(), checkfirst=True)
+    postgresql.ENUM("pending", "approved", "rejected", name="transferstatus").create(op.get_bind(), checkfirst=True)
+    transfer_status = postgresql.ENUM("pending", "approved", "rejected", name="transferstatus", create_type=False)
     op.add_column(
         "student_transfers",
         sa.Column("status", transfer_status, server_default="approved", nullable=False),

@@ -8,6 +8,7 @@ from typing import Sequence, Union
 
 from alembic import op
 import sqlalchemy as sa
+from sqlalchemy.dialects import postgresql
 
 
 revision: str = "e3f4a5b6c7d8"
@@ -52,8 +53,8 @@ def upgrade() -> None:
     op.create_index("ix_holidays_department_id", "holidays", ["department_id"], unique=False)
     op.create_index("ix_holidays_date", "holidays", ["date"], unique=False)
 
-    correction_status = sa.Enum("pending", "approved", "rejected", name="correctionstatus")
-    correction_status.create(bind, checkfirst=True)
+    postgresql.ENUM("pending", "approved", "rejected", name="correctionstatus").create(bind, checkfirst=True)
+    correction_status = postgresql.ENUM("pending", "approved", "rejected", name="correctionstatus", create_type=False)
     op.create_table(
         "attendance_correction_requests",
         sa.Column("id", sa.Integer(), nullable=False),
