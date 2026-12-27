@@ -2,12 +2,13 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from app.main import app
 from app.core.database import get_db
-from app.models.user import User, UserRole
-from app.models.department import Department
-from app.core.security import get_password_hash, create_access_token
+from app.core.security import create_access_token, get_password_hash
+from app.main import app
 from app.models.audit import AuditLog
+from app.models.department import Department
+from app.models.user import User, UserRole
+
 
 @pytest.fixture
 def client(db_session: Session):

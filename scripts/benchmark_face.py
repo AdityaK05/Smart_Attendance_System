@@ -1,7 +1,9 @@
-import os
 import time
+
 import numpy as np
+
 from app.services.face_service import face_service
+
 
 def create_synthetic_embeddings(num_students=80):
     """Creates a mock gallery of normalized 512-d embeddings."""

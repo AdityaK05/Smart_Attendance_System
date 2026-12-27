@@ -1,7 +1,7 @@
 import { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from 'react';
 import type { UserMe } from '../types/api';
 import { getMe, login as loginApi, logout as logoutApi } from '../services/auth.service';
-import { setToken, clearToken, getToken } from '../lib/api-client';
+import { setToken, clearToken, getToken, getCsrfToken, setCsrfToken, refreshAccessToken } from '../lib/api-client';
 
 interface AuthState {
   user: UserMe | null;
@@ -25,10 +25,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   });
 
   const refreshUser = useCallback(async () => {
-    const token = getToken();
+    let token = getToken();
     if (!token) {
-      setState({ user: null, isAuthenticated: false, isLoading: false });
-      return;
+      // Skip network refresh when no session cookie indicator exists (keeps public pages error-free)
+      if (!getCsrfToken()) {
+        setState({ user: null, isAuthenticated: false, isLoading: false });
+        return;
+      }
+      const ok = await refreshAccessToken();
+      if (!ok) {
+        setState({ user: null, isAuthenticated: false, isLoading: false });
+        return;
+      }
+      token = getToken();
     }
     try {
       const user = await getMe();
@@ -46,6 +55,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const login = useCallback(async (login_id: string, password: string) => {
     const res = await loginApi(login_id, password);
     setToken(res.access_token);
+    if (res.csrf_token) setCsrfToken(res.csrf_token);
 
     const user = await getMe();
     setState({ user, isAuthenticated: true, isLoading: false });
@@ -57,7 +67,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       await logoutApi();
     } catch {
-      // Server-side logout is best-effort for stateless JWT
+      // Clear local state regardless of network failure
     }
     clearToken();
     setState({ user: null, isAuthenticated: false, isLoading: false });
@@ -70,6 +80,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 }
 
+// eslint-disable-next-line react/only-export-components
 export function useAuth(): AuthContextValue {
   const ctx = useContext(AuthContext);
   if (!ctx) throw new Error('useAuth must be used within an AuthProvider');

@@ -2,16 +2,16 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from app.main import app
 from app.core.database import get_db
-from app.models.user import User, UserRole
-from app.models.department import Department
-from app.models.teacher import TeacherProfile
-from app.models.student import StudentProfile, StudentStatus
+from app.core.security import create_access_token, get_password_hash
+from app.main import app
 from app.models.attendance import AttendanceRecord, AttendanceStatus, MarkingMethod
+from app.models.department import Department
+from app.models.student import StudentStatus
+from app.models.teacher import TeacherProfile
 from app.models.transfer import StudentTransfer
-from app.core.security import get_password_hash, create_access_token
-from app.models.audit import AuditLog
+from app.models.user import User, UserRole
+
 
 @pytest.fixture
 def client(db_session: Session):
@@ -139,13 +139,13 @@ def test_student_transfer(client, setup_departments, db_session):
     res = client.post("/hod/students", json={
         "name": "Transfer Student", 
         "usn": "USNTX", 
-        "initial_password": "P!", 
+        "initial_password": "StrongPassword1!", 
         "current_semester": 1, 
         "current_section": "A"
     }, headers=headers_a)
     student_id = res.json()["student"]["id"]
     
-    # HOD A transfers student to Dept B
+    # HOD A requests transfer to Dept B (requires receiving HOD B approval)
     res_transfer = client.post(f"/hod/students/{student_id}/transfer", json={
         "to_department_id": setup_departments["dept_b"].id,
         "to_semester": 2,
@@ -153,8 +153,20 @@ def test_student_transfer(client, setup_departments, db_session):
         "reason": "Branch change"
     }, headers=headers_a)
     assert res_transfer.status_code == 200
+    assert res_transfer.json()["status"] == "pending"
+    transfer_id = res_transfer.json()["transfer_id"]
+
+    # Student is STILL in Dept A until receiving HOD approves
+    student_user = db_session.query(User).filter(User.id == student_id).first()
+    assert student_user.department_id == setup_departments["dept_a"].id
+
+    # Receiving HOD B approves transfer
+    headers_b = {"Authorization": f"Bearer {setup_departments['token_b']}"}
+    res_approve = client.post(f"/hod/transfers/{transfer_id}/approve", headers=headers_b)
+    assert res_approve.status_code == 200
     
-    # Verify student is in Dept B
+    # Verify student is now in Dept B
+    db_session.expire_all()
     student_user = db_session.query(User).filter(User.id == student_id).first()
     assert student_user.department_id == setup_departments["dept_b"].id
     assert student_user.student_profile.current_semester == 2
@@ -170,14 +182,13 @@ def test_student_transfer(client, setup_departments, db_session):
     assert res_get_a.status_code == 404
     
     # HOD B CAN access student
-    headers_b = {"Authorization": f"Bearer {setup_departments['token_b']}"}
     res_get_b = client.get(f"/hod/students/{student_id}", headers=headers_b)
     assert res_get_b.status_code == 200
 
 def test_student_removal_no_attendance(client, setup_departments, db_session):
     headers_a = {"Authorization": f"Bearer {setup_departments['token_a']}"}
     res = client.post("/hod/students", json={
-        "name": "Remove Me", "usn": "USNR1", "initial_password": "P!", "current_semester": 1, "current_section": "A"
+        "name": "Remove Me", "usn": "USNR1", "initial_password": "StrongPassword1!", "current_semester": 1, "current_section": "A"
     }, headers=headers_a)
     student_id = res.json()["student"]["id"]
     
@@ -191,24 +202,24 @@ def test_student_removal_no_attendance(client, setup_departments, db_session):
 def test_student_removal_with_attendance(client, setup_departments, db_session):
     headers_a = {"Authorization": f"Bearer {setup_departments['token_a']}"}
     res = client.post("/hod/students", json={
-        "name": "Keep Me", "usn": "USNK1", "initial_password": "P!", "current_semester": 1, "current_section": "A"
+        "name": "Keep Me", "usn": "USNK1", "initial_password": "StrongPassword1!", "current_semester": 1, "current_section": "A"
     }, headers=headers_a)
     student_id = res.json()["student"]["id"]
     
     student_user = db_session.query(User).filter(User.id == student_id).first()
     
     # Create mock dependencies for attendance
+    import datetime
+
+    from app.models.session import ClassSession, SessionStatus
     from app.models.subject import Subject
     from app.models.timetable import Timetable
-    from app.models.session import ClassSession, SessionStatus
-    import datetime
     
     sub = Subject(name="Math", code="M1", department_id=setup_departments["dept_a"].id, semester=1)
     db_session.add(sub)
     db_session.commit()
     
     # Needs a TeacherProfile for Timetable
-    from app.models.teacher import TeacherProfile
     teacher_prof = TeacherProfile(user_id=setup_departments["hod_a"].id, employee_id="E999", name="T")
     db_session.add(teacher_prof)
     db_session.commit()

@@ -1,7 +1,10 @@
-from sqlalchemy import Column, Integer, String, ForeignKey, Enum
-from sqlalchemy.orm import relationship
 import enum
+
+from sqlalchemy import Boolean, Column, DateTime, Enum, ForeignKey, Integer, String
+from sqlalchemy.orm import relationship
+
 from .base import Base, TimestampMixin
+
 
 class StudentStatus(str, enum.Enum):
     active = "active"
@@ -17,6 +20,9 @@ class StudentProfile(TimestampMixin, Base):
     current_semester = Column(Integer, nullable=False, index=True)
     current_section = Column(String(10), nullable=False, index=True)
     status = Column(Enum(StudentStatus), default=StudentStatus.active, nullable=False)
+    biometric_consent_version = Column(String(20), nullable=True)
+    biometric_consented_at = Column(DateTime(timezone=True), nullable=True)
+    face_opted_out = Column(Boolean, default=False, nullable=False)
 
     user = relationship("User", back_populates="student_profile")
     face_embeddings = relationship("FaceEmbedding", back_populates="student")

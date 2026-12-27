@@ -1,14 +1,31 @@
-import pytest
-from sqlalchemy.exc import IntegrityError
-from datetime import datetime, timezone
 import random
 import uuid
+from datetime import datetime, timezone
+
+import pytest
+from sqlalchemy.exc import IntegrityError
 
 from app.models import (
-    Department, User, UserRole, StudentProfile, StudentStatus, TeacherProfile,
-    Subject, Timetable, ClassSession, SessionStatus, AttendanceRecord, AttendanceStatus, MarkingMethod,
-    FaceEmbedding, StudentTransfer, AttendanceDispute, DisputeStatus, Notification, AuditLog
+    AttendanceDispute,
+    AttendanceRecord,
+    AttendanceStatus,
+    AuditLog,
+    ClassSession,
+    Department,
+    FaceEmbedding,
+    MarkingMethod,
+    Notification,
+    SessionStatus,
+    StudentProfile,
+    StudentStatus,
+    StudentTransfer,
+    Subject,
+    TeacherProfile,
+    Timetable,
+    User,
+    UserRole,
 )
+
 
 # 1, 2, 3: DB tests for Department, User, StudentProfile, TeacherProfile
 def test_create_department_and_users(db_session):

@@ -1,24 +1,21 @@
-import { Outlet } from 'react-router-dom';
+import { Link, Outlet } from 'react-router-dom';
 import { ThemeToggle } from '../components/ui/ThemeToggle';
 
 export function AuthLayout() {
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col justify-center py-12 sm:px-6 lg:px-8 transition-colors duration-200">
-      <div className="absolute top-4 right-4">
+    <div className="min-h-[100svh] bg-[var(--bg)] flex flex-col">
+      <header className="app-container py-5 flex items-center justify-between gap-4">
+        <Link to="/" className="font-display text-2xl text-ink whitespace-nowrap">
+          SmartAttend
+        </Link>
         <ThemeToggle />
-      </div>
-      
-      <div className="sm:mx-auto sm:w-full sm:max-w-md">
-        <h2 className="mt-6 text-center text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight transition-colors duration-200">
-          Smart<span className="text-blue-600 dark:text-blue-500">Attend</span>
-        </h2>
-      </div>
+      </header>
 
-      <div className="mt-8 sm:mx-auto sm:w-full sm:max-w-md">
-        <div className="bg-white dark:bg-slate-900 py-8 px-4 shadow-xl sm:rounded-2xl sm:px-10 border border-slate-200 dark:border-slate-800 transition-colors duration-200">
+      <main className="flex-1 flex items-center justify-center px-4 pb-12">
+        <div className="w-full max-w-md bg-surface border-2 border-border-ink rounded-[16px] p-6 sm:p-8">
           <Outlet />
         </div>
-      </div>
+      </main>
     </div>
   );
 }

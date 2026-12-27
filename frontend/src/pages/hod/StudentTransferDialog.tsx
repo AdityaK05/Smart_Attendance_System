@@ -3,9 +3,8 @@ import { Modal } from '../../components/ui/Modal';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import { ErrorMessage } from '../../components/ui/ErrorMessage';
-import { transferStudent } from '../../services/hod.service';
-import { getDepartments } from '../../services/admin.service';
-import type { StudentResponse, Department } from '../../types/api';
+import { transferStudent, getHodDepartments } from '../../services/hod.service';
+import { getErrorDetail, type StudentResponse, type Department } from '../../types/api';
 
 interface StudentTransferDialogProps {
   isOpen: boolean;
@@ -34,11 +33,10 @@ export function StudentTransferDialog({ isOpen, onClose, student }: StudentTrans
       const fetchDepts = async () => {
         setIsFetchingDepts(true);
         try {
-          const depts = await getDepartments();
-          // Filter out current department
-          setDepartments(depts.filter(d => d.id !== student.department_id));
-        } catch (err: any) {
-          setError('Failed to load departments.');
+          const depts = await getHodDepartments();
+          setDepartments(depts.filter((d) => d.id !== student.department_id));
+        } catch (err: unknown) {
+          setError(getErrorDetail(err, 'Failed to load departments.'));
         } finally {
           setIsFetchingDepts(false);
         }
@@ -119,7 +117,7 @@ export function StudentTransferDialog({ isOpen, onClose, student }: StudentTrans
             value={targetSection}
             onChange={(e) => setTargetSection(e.target.value.toUpperCase())}
             required
-            maxLength={1}
+            maxLength={10}
           />
         </div>
         

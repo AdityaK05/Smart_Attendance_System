@@ -2,14 +2,15 @@
 Centralized timezone utilities for SmartAttend.
 All attendance date/time calculations use the configured APP_TIMEZONE.
 """
-from datetime import datetime, date
-import pytz
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
+
 from app.core.config import settings
 
 
-def get_timezone():
+def get_timezone() -> ZoneInfo:
     """Returns the configured application timezone object."""
-    return pytz.timezone(settings.APP_TIMEZONE)
+    return ZoneInfo(settings.APP_TIMEZONE)
 
 
 def get_current_datetime() -> datetime:

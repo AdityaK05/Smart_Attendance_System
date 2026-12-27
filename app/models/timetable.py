@@ -1,6 +1,8 @@
-from sqlalchemy import Column, Integer, String, Boolean, ForeignKey, Time
+from sqlalchemy import Boolean, Column, ForeignKey, Integer, String, Time
 from sqlalchemy.orm import relationship
+
 from .base import Base, TimestampMixin
+
 
 class Timetable(TimestampMixin, Base):
     __tablename__ = "timetables"

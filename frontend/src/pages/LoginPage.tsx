@@ -1,9 +1,11 @@
 import { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
+import { usePageMeta } from '../hooks/usePageMeta';
 import { Button } from '../components/ui/Button';
 import { Input } from '../components/ui/Input';
 import { ErrorMessage } from '../components/ui/ErrorMessage';
+import { getErrorDetail } from '../types/api';
 
 export function LoginPage() {
   const [loginId, setLoginId] = useState('');
@@ -13,6 +15,12 @@ export function LoginPage() {
   const { login } = useAuth();
   const navigate = useNavigate();
 
+  usePageMeta({
+    title: 'Sign in — SmartAttend',
+    description: 'Sign in to SmartAttend with your email, employee ID, or USN.',
+    noIndex: true,
+  });
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
@@ -20,40 +28,47 @@ export function LoginPage() {
 
     try {
       const res = await login(loginId, password);
-      
       if (res.requires_password_change) {
         navigate('/change-password');
+      } else if (res.role === 'primary_admin') {
+        navigate('/admin');
+      } else if (res.role === 'hod') {
+        navigate('/hod');
+      } else if (res.role === 'teacher') {
+        navigate('/teacher');
+      } else if (res.role === 'student') {
+        navigate('/student');
       } else {
-        // Route based on role
-        if (res.role === 'primary_admin') navigate('/admin');
-        else if (res.role === 'hod') navigate('/hod');
-        else if (res.role === 'teacher') navigate('/teacher');
-        else if (res.role === 'student') navigate('/student');
-        else navigate('/');
+        navigate('/');
       }
-    } catch (err: any) {
-      setError(err.detail || 'Failed to login. Please check your credentials.');
+    } catch (err: unknown) {
+      setError(getErrorDetail(err, 'Could not sign you in. Check your login ID and password.'));
     } finally {
       setIsLoading(false);
     }
   };
 
   return (
-    <div>
-      <h2 className="text-2xl font-bold text-slate-900 dark:text-white mb-6 text-center transition-colors duration-200">Sign in to your account</h2>
-      
+    <div className="space-y-6">
+      <div className="space-y-1">
+        <h1 className="font-display text-3xl text-ink">Sign in</h1>
+        <p className="text-sm font-semibold text-muted">
+          Use your college email, employee ID, or USN.
+        </p>
+      </div>
+
       <form onSubmit={handleSubmit} className="space-y-4">
         <ErrorMessage message={error} />
-        
+
         <Input
-          label="Login ID (Email or USN)"
+          label="Login ID (email, employee ID, or USN)"
           type="text"
           value={loginId}
           onChange={(e) => setLoginId(e.target.value)}
           required
           autoComplete="username"
         />
-        
+
         <Input
           label="Password"
           type="password"
@@ -62,9 +77,9 @@ export function LoginPage() {
           required
           autoComplete="current-password"
         />
-        
+
         <div className="flex items-center justify-end">
-          <Link to="/forgot-password" className="text-sm font-medium text-blue-600 hover:text-blue-500">
+          <Link to="/forgot-password" className="text-sm font-extrabold text-link hover:underline">
             Forgot your password?
           </Link>
         </div>

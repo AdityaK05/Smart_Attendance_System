@@ -1,14 +1,16 @@
+from datetime import datetime, timezone
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
-from datetime import datetime, timezone
 
-from app.main import app
 from app.core.database import get_db
-from app.models.user import User, UserRole
+from app.core.security import create_access_token, get_password_hash
+from app.main import app
 from app.models.department import Department
 from app.models.password_reset import PasswordResetToken
-from app.core.security import get_password_hash, create_access_token
+from app.models.user import User, UserRole
+
 
 @pytest.fixture
 def client(db_session: Session):
@@ -92,8 +94,9 @@ def test_change_password(client, setup_users):
     })
     assert response.status_code == 200
     
-    # Check if must_change_password is False
-    res_me = client.get("/auth/me", headers={"Authorization": f"Bearer {token}"})
+    # Check if must_change_password is False (using refreshed access token)
+    new_token = response.json()["access_token"]
+    res_me = client.get("/auth/me", headers={"Authorization": f"Bearer {new_token}"})
     assert res_me.json()["must_change_password"] is False
     
     # Old password shouldn't work
@@ -164,46 +167,34 @@ def test_reset_password_invalid_token(client):
 
 # Testing role and department auth via mock endpoints
 def test_role_authorization(client, setup_users):
-    from fastapi import Depends
-    from app.core.deps import require_role
-    
-    @app.get("/test/admin-only")
-    def admin_only(user=Depends(require_role("primary_admin"))):
-        return {"ok": True}
-        
     admin_token = create_access_token(subject=setup_users["admin"].id, role="primary_admin")
     student_token = create_access_token(subject=setup_users["student1"].id, role="student")
-    
-    res_admin = client.get("/test/admin-only", headers={"Authorization": f"Bearer {admin_token}"})
+
+    res_admin = client.get("/admin/departments", headers={"Authorization": f"Bearer {admin_token}"})
     assert res_admin.status_code == 200
-    
-    res_student = client.get("/test/admin-only", headers={"Authorization": f"Bearer {student_token}"})
+
+    res_student = client.get("/admin/departments", headers={"Authorization": f"Bearer {student_token}"})
     assert res_student.status_code == 403
 
+
 def test_department_authorization(client, setup_users, db_session):
-    from fastapi import Depends
+    from fastapi import HTTPException
+
     from app.core.deps import require_department_access
-    
+
     dept1_id = setup_users["dept1"].id
     dept2_id = setup_users["dept2"].id
-    
-    @app.get("/test/dept1-only")
-    def dept1_only(user=Depends(require_department_access(dept1_id))):
-        return {"ok": True}
-        
-    admin_token = create_access_token(subject=setup_users["admin"].id, role="primary_admin")
-    hod1_token = create_access_token(subject=setup_users["hod1"].id, role="hod", department_id=dept1_id)
-    
-    res_admin = client.get("/test/dept1-only", headers={"Authorization": f"Bearer {admin_token}"})
-    assert res_admin.status_code == 200 # Admin bypasses
-    
-    res_hod1 = client.get("/test/dept1-only", headers={"Authorization": f"Bearer {hod1_token}"})
-    assert res_hod1.status_code == 200 # Matches dept1
-    
+    checker = require_department_access(dept1_id)
+
+    # Admin bypasses
+    assert checker(setup_users["admin"]) == setup_users["admin"]
+    # HOD1 matches dept1
+    assert checker(setup_users["hod1"]) == setup_users["hod1"]
+
     hod2 = User(email="hod2@test.com", password_hash=get_password_hash("Pass123!"), role=UserRole.hod, department_id=dept2_id, is_active=True, must_change_password=False)
     db_session.add(hod2)
     db_session.commit()
-    
-    hod2_token = create_access_token(subject=hod2.id, role="hod", department_id=dept2_id)
-    res_hod2 = client.get("/test/dept1-only", headers={"Authorization": f"Bearer {hod2_token}"})
-    assert res_hod2.status_code == 403 # Rejected
+
+    with pytest.raises(HTTPException) as exc:
+        checker(hod2)
+    assert exc.value.status_code == 403

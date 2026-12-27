@@ -1,13 +1,14 @@
-from fastapi import APIRouter, Depends, Query, HTTPException, status
-from fastapi.responses import Response, StreamingResponse
-from sqlalchemy.orm import Session
 from datetime import date
 from typing import Optional
 
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import Response
+from sqlalchemy.orm import Session
+
 from app.core.database import get_db
 from app.core.deps import require_role
-from app.models.user import User
 from app.models.student import StudentProfile
+from app.models.user import User
 from app.services.analytics_service import analytics_service
 from app.services.report_service import report_service
 

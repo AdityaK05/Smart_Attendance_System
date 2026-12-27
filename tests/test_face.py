@@ -1,13 +1,11 @@
-import pytest
-import numpy as np
+
 import cv2
-from io import BytesIO
+import numpy as np
+import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.services.face_service import face_service, FaceRecognitionError
-from app.models.face import FaceEmbedding
-from app.models.student import StudentProfile
+from app.services.face_service import FaceRecognitionError, face_service
 
 client = TestClient(app)
 

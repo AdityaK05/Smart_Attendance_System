@@ -1,24 +1,40 @@
-FROM python:3.11-slim
+FROM python:3.12-slim
 
-# Install system dependencies required by OpenCV and InsightFace
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    HOME=/home/appuser
+
+# System dependencies required by OpenCV, InsightFace, and health checks
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     libgl1 \
     libglib2.0-0 \
     curl \
+    fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
+
+# Create non-root user
+RUN groupadd --system appuser && useradd --system --gid appuser --create-home appuser
 
 WORKDIR /app
 
-# Copy requirements and install dependencies
+# Install Python dependencies
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --upgrade pip \
+    && pip install --no-cache-dir -r requirements.txt
 
-# Copy backend source code
-COPY . .
+# Copy application source
+COPY alembic.ini ./
+COPY alembic ./alembic
+COPY app ./app
 
-# Render exposes PORT environment variable
+RUN chown -R appuser:appuser /app /home/appuser
+
+USER appuser
+
 EXPOSE 8000
 
-# Execute database migrations and start server
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:${PORT:-8000}/health || exit 1
+
 CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]

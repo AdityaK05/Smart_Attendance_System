@@ -1,8 +1,10 @@
-from sqlalchemy.orm import Session
-from typing import Optional, Any
 import json
+from typing import Any, Optional
+
+from sqlalchemy.orm import Session
 
 from app.models.audit import AuditLog
+
 
 def log_audit(
     db: Session,

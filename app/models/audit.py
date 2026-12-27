@@ -1,6 +1,8 @@
-from sqlalchemy import Column, Integer, String, ForeignKey
+from sqlalchemy import Column, ForeignKey, Integer, String
 from sqlalchemy.orm import relationship
+
 from .base import Base, TimestampMixin
+
 
 class AuditLog(TimestampMixin, Base):
     __tablename__ = "audit_logs"

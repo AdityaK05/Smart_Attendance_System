@@ -1,17 +1,8 @@
+import { getBlob } from '../lib/api-client';
+
 class ReportService {
   private async downloadBlob(endpoint: string, filename: string) {
-    const response = await fetch(`${import.meta.env.VITE_API_URL}${endpoint}`, {
-      method: 'GET',
-      headers: {
-        'Authorization': `Bearer ${localStorage.getItem('token')}`,
-      },
-    });
-
-    if (!response.ok) {
-      throw new Error(`Failed to download report: ${response.statusText}`);
-    }
-
-    const blob = await response.blob();
+    const blob = await getBlob(endpoint);
     const url = window.URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
@@ -30,7 +21,6 @@ class ReportService {
     return query ? `?${query}` : '';
   }
 
-  // Student
   async downloadStudentCsv() {
     await this.downloadBlob('/reports/student/csv', 'student_report.csv');
   }
@@ -38,7 +28,6 @@ class ReportService {
     await this.downloadBlob('/reports/student/pdf', 'student_report.pdf');
   }
 
-  // Teacher
   async downloadTeacherCsv(fromDate?: string, toDate?: string) {
     await this.downloadBlob(`/reports/teacher/csv${this.buildQueryString(fromDate, toDate)}`, 'class_attendance_report.csv');
   }
@@ -46,7 +35,6 @@ class ReportService {
     await this.downloadBlob(`/reports/teacher/pdf${this.buildQueryString(fromDate, toDate)}`, 'class_attendance_report.pdf');
   }
 
-  // HOD
   async downloadHodCsv(fromDate?: string, toDate?: string) {
     await this.downloadBlob(`/reports/hod/csv${this.buildQueryString(fromDate, toDate)}`, 'department_report.csv');
   }
@@ -54,7 +42,6 @@ class ReportService {
     await this.downloadBlob(`/reports/hod/pdf${this.buildQueryString(fromDate, toDate)}`, 'department_report.pdf');
   }
 
-  // Admin
   async downloadAdminCsv(fromDate?: string, toDate?: string) {
     await this.downloadBlob(`/reports/admin/csv${this.buildQueryString(fromDate, toDate)}`, 'system_report.csv');
   }

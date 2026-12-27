@@ -11,16 +11,12 @@ const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [theme, setTheme] = useState<Theme>(() => {
-    // Check local storage first
     const savedTheme = localStorage.getItem('smartattend-theme');
     if (savedTheme === 'light' || savedTheme === 'dark') {
       return savedTheme;
     }
-    // Fall back to system preference
-    if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
-      return 'dark';
-    }
-    return 'light'; // Default to light
+    // Default to the warm cream classroom light theme matching the mockups
+    return 'light';
   });
 
   useEffect(() => {
@@ -47,6 +43,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   );
 }
 
+// eslint-disable-next-line react/only-export-components
 export function useTheme() {
   const context = useContext(ThemeContext);
   if (context === undefined) {

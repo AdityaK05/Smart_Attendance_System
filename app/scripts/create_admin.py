@@ -1,13 +1,15 @@
 import os
 import sys
+
 from sqlalchemy.orm import Session
 
 # Add the backend directory to sys.path so we can import 'app'
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '../..')))
 
 from app.core.database import SessionLocal
-from app.models.user import User, UserRole
 from app.core.security import get_password_hash
+from app.models.user import User, UserRole
+
 
 def bootstrap_admin():
     email = os.getenv("ADMIN_EMAIL")

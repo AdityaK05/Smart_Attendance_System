@@ -1,12 +1,24 @@
-import { Outlet, NavLink, useNavigate } from 'react-router-dom';
+import { Outlet, NavLink, useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
-import { ClipboardList, CalendarDays, ScanFace, BarChart3, LogOut, KeyRound } from 'lucide-react';
+import {
+  BarChart3,
+  BookOpen,
+  Building2,
+  CalendarDays,
+  ClipboardList,
+  Home,
+  KeyRound,
+  LogOut,
+  ScanFace,
+  Users,
+} from 'lucide-react';
 import { ThemeToggle } from '../components/ui/ThemeToggle';
 
 interface NavItem {
   name: string;
   href: string;
   icon: React.ReactNode;
+  end?: boolean;
 }
 
 export function DashboardLayout() {
@@ -23,29 +35,29 @@ export function DashboardLayout() {
     switch (user.role) {
       case 'primary_admin':
         return [
-          { name: 'Dashboard', href: '/admin', icon: <HomeIcon /> },
-          { name: 'Departments', href: '/admin/departments', icon: <BuildingIcon /> },
-          { name: 'HODs', href: '/admin/hods', icon: <UsersIcon /> },
-          { name: 'Analytics', href: '/admin/analytics', icon: <BarChart3 className="w-5 h-5" /> },
+          { name: 'Home', href: '/admin', icon: <Home className="w-5 h-5" />, end: true },
+          { name: 'Depts', href: '/admin/departments', icon: <Building2 className="w-5 h-5" /> },
+          { name: 'HODs', href: '/admin/hods', icon: <Users className="w-5 h-5" /> },
+          { name: 'Reports', href: '/admin/analytics', icon: <BarChart3 className="w-5 h-5" /> },
         ];
       case 'hod':
         return [
-          { name: 'Dashboard', href: '/hod', icon: <HomeIcon /> },
-          { name: 'Teachers', href: '/hod/teachers', icon: <UsersIcon /> },
-          { name: 'Students', href: '/hod/students', icon: <AcademicCapIcon /> },
-          { name: 'Analytics', href: '/hod/analytics', icon: <BarChart3 className="w-5 h-5" /> },
+          { name: 'Home', href: '/hod', icon: <Home className="w-5 h-5" />, end: true },
+          { name: 'Teachers', href: '/hod/teachers', icon: <BookOpen className="w-5 h-5" /> },
+          { name: 'Students', href: '/hod/students', icon: <Users className="w-5 h-5" /> },
+          { name: 'Reports', href: '/hod/analytics', icon: <BarChart3 className="w-5 h-5" /> },
         ];
       case 'teacher':
         return [
-          { name: 'Dashboard', href: '/teacher', icon: <HomeIcon /> },
-          { name: 'Attendance', href: '/teacher/attendance', icon: <ClipboardList className="w-5 h-5" /> },
-          { name: 'Analytics', href: '/teacher/analytics', icon: <BarChart3 className="w-5 h-5" /> },
+          { name: 'Home', href: '/teacher', icon: <Home className="w-5 h-5" />, end: true },
+          { name: 'Register', href: '/teacher/attendance', icon: <ClipboardList className="w-5 h-5" /> },
+          { name: 'Reports', href: '/teacher/analytics', icon: <BarChart3 className="w-5 h-5" /> },
         ];
       case 'student':
         return [
-          { name: 'Dashboard', href: '/student', icon: <HomeIcon /> },
-          { name: 'My Attendance', href: '/student/attendance', icon: <CalendarDays className="w-5 h-5" /> },
-          { name: 'Face ID', href: '/student/face-registration', icon: <ScanFace className="w-5 h-5" /> },
+          { name: 'Home', href: '/student', icon: <Home className="w-5 h-5" />, end: true },
+          { name: 'History', href: '/student/attendance', icon: <CalendarDays className="w-5 h-5" /> },
+          { name: 'My face', href: '/student/face-registration', icon: <ScanFace className="w-5 h-5" /> },
         ];
       default:
         return [];
@@ -53,124 +65,128 @@ export function DashboardLayout() {
   };
 
   const navItems = getNavItems();
+  const roleLabel = user?.role ? user.role.replace('_', ' ') : '';
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex transition-colors duration-200">
-      {/* Sidebar */}
-      <div className="w-64 bg-slate-900 dark:bg-slate-950 text-white flex flex-col shrink-0 dashboard-layout-sidebar border-r border-slate-800 dark:border-slate-800/50 transition-colors duration-200">
-        <div className="h-16 flex items-center px-6 border-b border-slate-800 dark:border-slate-800/50">
-          <h1 className="text-xl font-bold tracking-tight">Smart<span className="text-blue-500">Attend</span></h1>
+    <div className="min-h-[100dvh] bg-[var(--bg)] flex flex-col md:flex-row">
+      {/* Desktop Sidebar */}
+      <aside className="hidden md:flex md:w-60 shrink-0 flex-col bg-surface border-r-2 border-border-ink hide-on-print">
+        <div className="px-5 py-5 border-b-2 border-line">
+          <Link to="/" className="font-display text-2xl text-ink whitespace-nowrap">
+            SmartAttend
+          </Link>
         </div>
-        <nav className="flex-1 px-4 py-6 space-y-1">
+        <nav className="flex-1 p-3 space-y-2" aria-label="Main navigation">
           {navItems.map((item) => (
             <NavLink
-              key={item.name}
+              key={item.href}
               to={item.href}
-              end={item.href === (user?.role === 'hod' ? '/hod' : user?.role === 'teacher' ? '/teacher' : user?.role === 'student' ? '/student' : '/admin')}
+              end={item.end}
               className={({ isActive }) =>
-                `flex items-center px-3 py-2.5 text-sm font-medium rounded-lg transition-all duration-200 ${
+                `flex items-center gap-3 px-4 py-2.5 min-h-[44px] rounded-[12px] text-sm font-extrabold whitespace-nowrap border-2 transition-colors ${
                   isActive
-                    ? 'bg-blue-600/10 text-blue-500 dark:text-blue-400'
-                    : 'text-slate-400 hover:bg-slate-800/50 hover:text-slate-200 dark:text-slate-500 dark:hover:text-slate-300'
+                    ? 'bg-yellow text-[var(--ink)] border-[var(--ink)]'
+                    : 'bg-transparent text-ink border-transparent hover:bg-surface-alt'
                 }`
               }
             >
-              {({ isActive }) => (
-                <>
-                  <div className={`flex-shrink-0 ${isActive ? 'text-blue-500 dark:text-blue-400' : 'text-slate-500 dark:text-slate-600'}`}>
-                    {item.icon}
-                  </div>
-                  <span className="ml-3">{item.name}</span>
-                </>
-              )}
+              {item.icon}
+              <span>{item.name}</span>
             </NavLink>
           ))}
         </nav>
-        <div className="p-4 border-t border-slate-800 dark:border-slate-800/50">
-          <div className="flex items-center">
-            <div className="flex-shrink-0">
-              <div className="h-8 w-8 rounded-full bg-slate-700 flex items-center justify-center font-semibold text-sm">
-                {user?.email?.charAt(0).toUpperCase() || 'U'}
-              </div>
-            </div>
-            <div className="ml-3 truncate">
-              <p className="text-sm font-medium text-white truncate">{user?.email}</p>
-              <p className="text-xs text-slate-400 capitalize">{user?.role.replace('_', ' ')}</p>
-            </div>
+        <div className="p-4 border-t-2 border-line space-y-3">
+          <div className="min-w-0">
+            <p className="text-sm font-extrabold text-ink truncate">{user?.full_name || user?.email}</p>
+            <p className="text-xs font-semibold text-muted capitalize truncate">
+              {user?.department_name ? `${user.department_name} · ${roleLabel}` : roleLabel}
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <NavLink
+              to="/change-password"
+              className="flex-1 min-h-[44px] px-3 rounded-[12px] border-2 border-border-ink bg-surface text-ink text-xs font-extrabold flex items-center justify-center gap-1.5 hover:bg-surface-alt whitespace-nowrap"
+              title="Change password"
+            >
+              <KeyRound className="w-4 h-4 shrink-0" />
+              <span>Password</span>
+            </NavLink>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="min-w-[44px] min-h-[44px] rounded-[12px] border-2 border-danger bg-surface-danger text-danger flex items-center justify-center hover:opacity-85 cursor-pointer"
+              aria-label="Sign out"
+              title="Sign out"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
           </div>
         </div>
-      </div>
+      </aside>
 
-      {/* Main Content */}
-      <div className="flex-1 flex flex-col min-w-0 dashboard-layout-main">
-        <header className="h-16 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 flex items-center justify-between px-8 shrink-0 shadow-sm z-10 dashboard-layout-header transition-colors duration-200">
-          <div className="flex items-center">
-             {user?.department_id && (
-               <span className="text-sm font-medium text-slate-500 bg-slate-100 px-3 py-1 rounded-full">
-                 Dept ID: {user.department_id}
-               </span>
-             )}
+      {/* Main Column */}
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Top bar (mobile header + desktop controls) */}
+        <header className="px-4 sm:px-6 py-3 flex items-center justify-between gap-3 border-b-2 border-line bg-[var(--bg)] hide-on-print">
+          <div className="flex items-center gap-3 min-w-0">
+            <Link to="/" className="md:hidden font-display text-xl text-ink whitespace-nowrap">
+              SmartAttend
+            </Link>
+            {user?.department_name && (
+              <span className="hidden sm:inline-flex px-3 py-1 rounded-full bg-surface border-2 border-border-ink text-xs font-extrabold text-ink whitespace-nowrap">
+                {user.department_name}
+              </span>
+            )}
           </div>
-          <div className="flex items-center space-x-3">
-             <ThemeToggle />
-             <div className="h-6 w-px bg-slate-200 dark:bg-slate-700 mx-2"></div>
-             <NavLink 
-               to="/change-password" 
-               className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800 transition-colors focus:outline-none focus:ring-2 focus:ring-primary"
-               title="Change Password"
-             >
-               <KeyRound className="w-5 h-5" />
-             </NavLink>
-             <button
-               onClick={handleLogout}
-               className="p-2 rounded-lg text-red-500 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/20 transition-colors focus:outline-none focus:ring-2 focus:ring-red-500"
-               title="Logout"
-             >
-               <LogOut className="w-5 h-5" />
-             </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <ThemeToggle />
+            <NavLink
+              to="/change-password"
+              className="md:hidden min-w-[44px] min-h-[44px] rounded-[12px] border-2 border-border-ink bg-surface text-ink flex items-center justify-center hover:bg-surface-alt"
+              aria-label="Change password"
+            >
+              <KeyRound className="w-5 h-5" />
+            </NavLink>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="md:hidden min-w-[44px] min-h-[44px] rounded-[12px] border-2 border-danger bg-surface-danger text-danger flex items-center justify-center cursor-pointer"
+              aria-label="Sign out"
+            >
+              <LogOut className="w-5 h-5" />
+            </button>
           </div>
         </header>
-        <main className="flex-1 overflow-y-auto p-8 text-slate-900 dark:text-slate-100 transition-colors duration-200">
-          <div className="max-w-7xl mx-auto">
+
+        <main className="flex-1 pb-24 md:pb-10 pt-5 px-4 sm:px-6">
+          <div className="max-w-6xl mx-auto">
             <Outlet />
           </div>
         </main>
+
+        {/* Mobile Bottom Navigation (matches Student mockup) */}
+        <nav
+          className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-[var(--bg)] border-t-2 border-border-ink px-3 py-2 flex items-center justify-around gap-2 hide-on-print"
+          aria-label="Mobile navigation"
+        >
+          {navItems.map((item) => (
+            <NavLink
+              key={item.href}
+              to={item.href}
+              end={item.end}
+              className={({ isActive }) =>
+                `flex-1 min-h-[44px] px-2 py-2 rounded-[12px] border-2 text-sm font-extrabold whitespace-nowrap flex items-center justify-center transition-colors ${
+                  isActive
+                    ? 'btn-primary-solid'
+                    : 'bg-surface text-ink border-border-ink hover:bg-surface-alt'
+                }`
+              }
+            >
+              {item.name}
+            </NavLink>
+          ))}
+        </nav>
       </div>
     </div>
-  );
-}
-
-// Simple Icons
-function HomeIcon() {
-  return (
-    <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
-    </svg>
-  );
-}
-
-function BuildingIcon() {
-  return (
-    <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
-    </svg>
-  );
-}
-
-function UsersIcon() {
-  return (
-    <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z" />
-    </svg>
-  );
-}
-
-function AcademicCapIcon() {
-  return (
-    <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 14l9-5-9-5-9 5 9 5z" />
-      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 14l6.16-3.422a12.083 12.083 0 01.665 6.479A11.952 11.952 0 0012 20.055a11.952 11.952 0 00-6.824-2.998 12.078 12.078 0 01.665-6.479L12 14z" />
-      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 14l9-5-9-5-9 5 9 5zm0 0l6.16-3.422a12.083 12.083 0 01.665 6.479A11.952 11.952 0 0012 20.055a11.952 11.952 0 00-6.824-2.998 12.078 12.078 0 01.665-6.479L12 14zm-4 6v-7.5l4-2.222" />
-    </svg>
   );
 }

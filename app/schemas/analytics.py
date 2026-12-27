@@ -1,8 +1,8 @@
-from pydantic import BaseModel
-from typing import Optional, List
 from datetime import date
+from typing import List, Optional
 
-# ── Base / Shared Schemas ──
+from pydantic import BaseModel
+
 
 class StudentAttendanceStats(BaseModel):
     student_id: int
@@ -11,28 +11,56 @@ class StudentAttendanceStats(BaseModel):
     total_classes: int
     present_count: int
     absent_count: int
+    late_count: int = 0
+    excused_count: int = 0
     attendance_percentage: float
+
 
 class TrendData(BaseModel):
     date: date
     present_count: int
     absent_count: int
 
-# ── Student Analytics ──
 
-class StudentTrendData(BaseModel):
-    date: date
-    status: str
-    session_id: int
-
-class StudentAnalyticsResponse(BaseModel):
+class SubjectAttendanceSummary(BaseModel):
+    subject_id: Optional[int] = None
+    subject_name: str
+    subject_code: Optional[str] = None
     total_classes: int
     present_count: int
     absent_count: int
     attendance_percentage: float
+    can_miss: int
+    must_attend: int
+
+
+class StudentTrendData(BaseModel):
+    id: Optional[int] = None
+    date: date
+    status: str
+    marking_method: Optional[str] = None
+    session_id: int
+    subject_id: Optional[int] = None
+    subject_name: Optional[str] = None
+    period_number: int = 1
+
+
+class StudentAnalyticsResponse(BaseModel):
+    student_name: Optional[str] = None
+    usn: Optional[str] = None
+    semester: Optional[int] = None
+    section: Optional[str] = None
+    total_classes: int
+    present_count: int
+    absent_count: int
+    late_count: int = 0
+    excused_count: int = 0
+    attendance_percentage: float
+    can_miss: int = 0
+    must_attend: int = 0
+    subject_breakdown: List[SubjectAttendanceSummary] = []
     history: List[StudentTrendData]
 
-# ── Teacher Analytics ──
 
 class TeacherAnalyticsResponse(BaseModel):
     total_sessions: int
@@ -43,7 +71,6 @@ class TeacherAnalyticsResponse(BaseModel):
     student_stats: List[StudentAttendanceStats]
     trend: List[TrendData]
 
-# ── HOD Analytics ──
 
 class SectionStats(BaseModel):
     semester: int
@@ -52,6 +79,7 @@ class SectionStats(BaseModel):
     present_count: int
     absent_count: int
     attendance_percentage: float
+
 
 class HodAnalyticsResponse(BaseModel):
     total_sessions: int
@@ -63,7 +91,6 @@ class HodAnalyticsResponse(BaseModel):
     student_stats: List[StudentAttendanceStats]
     trend: List[TrendData]
 
-# ── Admin Analytics ──
 
 class DepartmentStats(BaseModel):
     department_id: int
@@ -72,6 +99,7 @@ class DepartmentStats(BaseModel):
     present_count: int
     absent_count: int
     attendance_percentage: float
+
 
 class AdminAnalyticsResponse(BaseModel):
     total_departments_active: int

@@ -1,62 +1,78 @@
 import { useEffect, useState, useRef, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
-import { Badge } from '../../components/ui/Badge';
-import { Table, Thead, Tbody, Tr, Th, Td } from '../../components/ui/Table';
 import { Modal } from '../../components/ui/Modal';
-import { LoadingSpinner } from '../../components/ui/LoadingSpinner';
 import { ErrorMessage } from '../../components/ui/ErrorMessage';
+import { PageSkeleton } from '../../components/ui/Skeleton';
+import { StudentAvatar, NotSeenPlaceholder } from '../../components/brand/StudentAvatar';
+import { PresentStamp } from '../../components/brand/PresentStamp';
+import { useToast } from '../../components/ui/Toast';
+import { usePageMeta } from '../../hooks/usePageMeta';
 import {
   getSessionDetail,
   updateAttendanceRecord,
   submitSession,
   recognizeFrame,
 } from '../../services/attendance.service';
-import type { AttendanceSessionDetail, AttendanceRecord } from '../../types/api';
 import {
-  ArrowLeft,
-  CheckCircle2,
-  XCircle,
-  Camera,
-  Send,
-  UserCheck,
-  UserX,
-  ScanFace,
-  Clock,
-} from 'lucide-react';
+  getErrorDetail,
+  type AttendanceSessionDetail,
+  type AttendanceRecord,
+  type AttendanceStatusType,
+  type FaceOverlayItem,
+} from '../../types/api';
+import { ArrowLeft, Camera, Upload, Undo2 } from 'lucide-react';
+
+interface UndoAction {
+  studentId: number;
+  name: string;
+  previousStatus: AttendanceStatusType;
+}
 
 export function AttendanceSession() {
   const { sessionId } = useParams<{ sessionId: string }>();
   const navigate = useNavigate();
+  const { showToast } = useToast();
 
   const [session, setSession] = useState<AttendanceSessionDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [savedStamp, setSavedStamp] = useState(false);
   const [togglingId, setTogglingId] = useState<number | null>(null);
+  const [undoStack, setUndoStack] = useState<UndoAction[]>([]);
 
-  // Camera / recognition
+  // Camera & continuous scan state
   const [showCamera, setShowCamera] = useState(false);
+  const [continuousScan, setContinuousScan] = useState(false);
   const [recognizing, setRecognizing] = useState(false);
-  const [lastRecognitionResult, setLastRecognitionResult] = useState<{
-    recognized: { student_id: number; usn: string | null; name: string | null; score: number }[];
-    unknown_count: number;
-  } | null>(null);
+  const [overlayFaces, setOverlayFaces] = useState<FaceOverlayItem[]>([]);
+  const [unknownCount, setUnknownCount] = useState(0);
+  const [search, setSearch] = useState('');
+
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const scanTimerRef = useRef<number | null>(null);
+
+  usePageMeta({
+    title: session
+      ? `Sem ${session.semester}${session.section} register — SmartAttend`
+      : 'Class register — SmartAttend',
+    description: 'Review desks, confirm unclear faces and save attendance.',
+    noIndex: true,
+  });
 
   const fetchSession = useCallback(async () => {
     if (!sessionId) return;
     try {
-      setLoading(true);
       const data = await getSessionDetail(Number(sessionId));
       setSession(data);
       setError('');
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to load session';
-      setError(message);
+      setError(getErrorDetail(err, 'Could not load this class register.'));
     } finally {
       setLoading(false);
     }
@@ -66,329 +82,453 @@ export function AttendanceSession() {
     fetchSession();
   }, [fetchSession]);
 
-  // Cleanup camera stream on unmount
+  // Attach camera stream AFTER the modal <video> mounts (fixes black preview)
+  useEffect(() => {
+    if (showCamera && videoRef.current && streamRef.current) {
+      videoRef.current.srcObject = streamRef.current;
+      videoRef.current.play().catch(() => {});
+    }
+  }, [showCamera]);
+
+  // Stop camera tracks and continuous timer on unmount
   useEffect(() => {
     return () => {
+      if (scanTimerRef.current) window.clearInterval(scanTimerRef.current);
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
       }
     };
   }, []);
 
-  const handleToggleStatus = async (record: AttendanceRecord) => {
+  const drawFaceOverlay = (faces: FaceOverlayItem[], srcW: number, srcH: number) => {
+    const overlay = overlayCanvasRef.current;
+    if (!overlay || !srcW || !srcH) return;
+    overlay.width = srcW;
+    overlay.height = srcH;
+    const ctx = overlay.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, srcW, srcH);
+
+    faces.forEach((face) => {
+      const [x1, y1, x2, y2] = face.bbox;
+      const w = x2 - x1;
+      const h = y2 - y1;
+      const color =
+        face.status === 'recognized' ? '#146C3C' : face.status === 'uncertain' ? '#FFD23F' : '#B4233F';
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(3, Math.round(srcW / 240));
+      ctx.strokeRect(x1, y1, w, h);
+
+      const label = face.name || 'Unknown';
+      ctx.font = `800 ${Math.max(14, Math.round(srcW / 55))}px Nunito, sans-serif`;
+      const textW = ctx.measureText(label).width + 16;
+      ctx.fillStyle = color;
+      ctx.fillRect(x1, Math.max(0, y1 - 28), textW, 28);
+      ctx.fillStyle = face.status === 'uncertain' ? '#1D1B2F' : '#FFFFFF';
+      ctx.fillText(label, x1 + 8, Math.max(20, y1 - 8));
+    });
+  };
+
+  const applyRecordStatus = async (record: AttendanceRecord, status: AttendanceStatusType, pushUndo = true) => {
     if (!session) return;
-    const newStatus = record.status === 'present' ? 'absent' : 'present';
     try {
       setTogglingId(record.student_id);
-      const updated = await updateAttendanceRecord(session.id, record.student_id, { status: newStatus });
-      setSession((prev) => {
-        if (!prev) return prev;
-        return {
-          ...prev,
-          records: prev.records.map((r) =>
-            r.student_id === record.student_id ? { ...r, ...updated } : r
-          ),
-        };
-      });
+      const updated = await updateAttendanceRecord(session.id, record.student_id, { status });
+      if (pushUndo) {
+        setUndoStack((prev) => [
+          ...prev.slice(-19),
+          {
+            studentId: record.student_id,
+            name: record.student_name || record.student_usn || 'Student',
+            previousStatus: record.status,
+          },
+        ]);
+      }
+      setSession((prev) =>
+        prev
+          ? {
+              ...prev,
+              records: prev.records.map((r) => (r.student_id === record.student_id ? { ...r, ...updated } : r)),
+            }
+          : prev,
+      );
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to update record';
-      setError(message);
+      setError(getErrorDetail(err, 'Could not update student status.'));
     } finally {
       setTogglingId(null);
     }
   };
 
-  const handleSubmitSession = async () => {
+  const handleUndo = async () => {
+    if (!session || undoStack.length === 0) return;
+    const last = undoStack[undoStack.length - 1];
+    const rec = session.records.find((r) => r.student_id === last.studentId);
+    if (!rec) return;
+    setUndoStack((prev) => prev.slice(0, -1));
+    await applyRecordStatus(rec, last.previousStatus, false);
+    showToast(`Undid change for ${last.name}.`, 'info');
+  };
+
+  const handleSaveRegister = async () => {
     if (!session) return;
     try {
       setSubmitting(true);
       setError('');
       const updated = await submitSession(session.id);
       setSession((prev) => (prev ? { ...prev, ...updated } : prev));
+      setSavedStamp(true);
+      showToast('Register saved.', 'success');
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to submit session';
-      setError(message);
+      setError(getErrorDetail(err, 'Could not save register.'));
     } finally {
       setSubmitting(false);
     }
   };
 
-  const startCamera = async () => {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } },
-      });
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
+  const processBlob = useCallback(
+    async (blob: Blob, srcW = 1280, srcH = 720) => {
+      if (!session) return;
+      try {
+        setRecognizing(true);
+        setError('');
+        const res = await recognizeFrame(session.id, blob);
+        const faces = res.faces || [];
+        setOverlayFaces(faces);
+        setUnknownCount(res.unknown_count || 0);
+        drawFaceOverlay(faces, srcW, srcH);
+        if (res.error) setError(res.error);
+        const refreshed = await getSessionDetail(session.id);
+        setSession(refreshed);
+        if (res.recognized.length > 0) {
+          showToast(`Marked ${res.recognized.length} student(s) present.`, 'success');
+        }
+      } catch (err: unknown) {
+        setError(getErrorDetail(err, 'Could not scan photo.'));
+      } finally {
+        setRecognizing(false);
       }
-      setShowCamera(true);
-    } catch {
-      setError('Could not access camera. Please allow camera permissions.');
-    }
-  };
+    },
+    [session, showToast],
+  );
 
-  const stopCamera = () => {
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
-      streamRef.current = null;
-    }
-    setShowCamera(false);
-    setLastRecognitionResult(null);
-  };
-
-  const captureAndRecognize = async () => {
-    if (!session || !videoRef.current || !canvasRef.current) return;
+  const captureFrame = useCallback(async () => {
     const video = videoRef.current;
     const canvas = canvasRef.current;
-
+    if (!video || !canvas || !video.videoWidth || recognizing) return;
     canvas.width = video.videoWidth;
     canvas.height = video.videoHeight;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.drawImage(video, 0, 0);
+    canvas.toBlob(
+      (blob) => {
+        if (blob) processBlob(blob, video.videoWidth, video.videoHeight);
+      },
+      'image/jpeg',
+      0.88,
+    );
+  }, [processBlob, recognizing]);
 
-    canvas.toBlob(async (blob) => {
-      if (!blob) return;
-      try {
-        setRecognizing(true);
-        setError('');
-        const result = await recognizeFrame(session.id, blob);
-        setLastRecognitionResult({ recognized: result.recognized, unknown_count: result.unknown_count });
+  useEffect(() => {
+    if (showCamera && continuousScan) {
+      scanTimerRef.current = window.setInterval(() => {
+        captureFrame();
+      }, 3000);
+    } else if (scanTimerRef.current) {
+      window.clearInterval(scanTimerRef.current);
+      scanTimerRef.current = null;
+    }
+    return () => {
+      if (scanTimerRef.current) window.clearInterval(scanTimerRef.current);
+    };
+  }, [showCamera, continuousScan, captureFrame]);
 
-        if (result.error) {
-          setError(`Recognition warning: ${result.error}`);
-        }
-
-        // Refresh session to get updated attendance records
-        const refreshed = await getSessionDetail(session.id);
-        setSession(refreshed);
-      } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : 'Recognition failed';
-        setError(message);
-      } finally {
-        setRecognizing(false);
-      }
-    }, 'image/jpeg', 0.85);
+  const startCamera = async () => {
+    try {
+      setError('');
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false,
+      });
+      streamRef.current = stream;
+      setOverlayFaces([]);
+      setShowCamera(true);
+    } catch {
+      setError('Could not open the camera. Please allow camera permission or upload a class photo.');
+    }
   };
 
-  if (loading) return <LoadingSpinner text="Loading session..." />;
-  if (!session) return <ErrorMessage message={error || 'Session not found'} />;
+  const stopCamera = () => {
+    setContinuousScan(false);
+    if (scanTimerRef.current) {
+      window.clearInterval(scanTimerRef.current);
+      scanTimerRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) videoRef.current.srcObject = null;
+    setShowCamera(false);
+  };
 
-  const presentCount = session.records.filter((r) => r.status === 'present').length;
-  const absentCount = session.records.filter((r) => r.status === 'absent').length;
+  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const img = new Image();
+    img.onload = () => {
+      processBlob(file, img.naturalWidth, img.naturalHeight);
+      URL.revokeObjectURL(img.src);
+    };
+    img.onerror = () => processBlob(file);
+    img.src = URL.createObjectURL(file);
+    e.target.value = '';
+  };
+
+  if (loading) return <PageSkeleton />;
+  if (!session) return <ErrorMessage message={error || 'Register not found.'} />;
+
+  const presentRecords = session.records.filter(
+    (r) => r.status === 'present' || r.status === 'late' || r.status === 'excused',
+  );
+  const checkRecords = session.records.filter((r) => r.needs_review && r.status === 'absent');
+  const notSeenRecords = session.records.filter((r) => !r.needs_review && r.status === 'absent');
+  const activeCheck = checkRecords[0] || null;
   const totalCount = session.records.length;
-  const isSubmitted = session.status === 'submitted';
+
+  const filteredRecords = search.trim()
+    ? session.records.filter((r) =>
+        `${r.student_name || ''} ${r.student_usn || ''}`.toLowerCase().includes(search.toLowerCase()),
+      )
+    : session.records;
+
+  const absentNamesText =
+    notSeenRecords.length === 0
+      ? 'Everyone is marked.'
+      : notSeenRecords.length === 1
+        ? `${notSeenRecords[0].student_name} was not seen.`
+        : notSeenRecords.length === 2
+          ? `${notSeenRecords[0].student_name} and ${notSeenRecords[1].student_name} were not seen.`
+          : `${notSeenRecords
+              .slice(0, 2)
+              .map((r) => r.student_name)
+              .join(', ')} and ${notSeenRecords.length - 2} more were not seen.`;
 
   return (
     <div className="space-y-6">
-      {/* Back + Header */}
-      <div className="flex items-center gap-3">
-        <Button variant="ghost" size="sm" onClick={() => navigate('/teacher/attendance')}>
-          <ArrowLeft className="w-4 h-4 mr-1" /> Back
-        </Button>
+      {/* Header matching Mockup 2 */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-start gap-3">
+          <button
+            type="button"
+            onClick={() => navigate('/teacher/attendance')}
+            className="min-w-[44px] min-h-[44px] rounded-[12px] border-2 border-border-ink bg-surface text-ink flex items-center justify-center hover:bg-surface-alt shrink-0 cursor-pointer"
+            aria-label="Back to registers"
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+          <div>
+            <h1 className="font-display text-3xl sm:text-4xl text-ink leading-tight">
+              Sem {session.semester} {session.section}
+              {session.subject_name ? `, ${session.subject_name}` : ''}
+            </h1>
+            <p className="text-sm font-semibold text-muted mt-0.5 tabular-nums">
+              Period {session.period_number} · {session.date}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-3 flex-wrap">
+          {(session.status === 'submitted' || savedStamp) && (
+            <PresentStamp label="Saved" animate={savedStamp} />
+          )}
+          {undoStack.length > 0 && (
+            <Button variant="secondary" onClick={handleUndo}>
+              <Undo2 className="w-4 h-4" />
+              Undo
+            </Button>
+          )}
+          <Button onClick={handleSaveRegister} isLoading={submitting}>
+            Save register
+          </Button>
+        </div>
       </div>
 
-      {error && <ErrorMessage message={error} />}
+      <ErrorMessage message={error} />
 
-      {/* Session Overview */}
-      <Card>
-        <CardHeader>
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-            <div>
-              <CardTitle>
-                Semester {session.semester} — Section {session.section}
-              </CardTitle>
-              <p className="text-sm text-slate-500 dark:text-slate-400 mt-1 transition-colors duration-200">{session.date}</p>
-            </div>
-            <div className="flex items-center gap-2">
-              <Badge variant={isSubmitted ? 'success' : 'info'}>
-                {isSubmitted ? (
-                  <span className="flex items-center gap-1"><CheckCircle2 className="w-3 h-3" /> Submitted</span>
-                ) : (
-                  <span className="flex items-center gap-1"><Clock className="w-3 h-3" /> Active</span>
-                )}
-              </Badge>
-            </div>
-          </div>
-        </CardHeader>
-        <CardContent>
-          {/* Stats Row */}
-          <div className="grid grid-cols-3 gap-4 mb-6">
-            <div className="text-center p-3 bg-slate-50 dark:bg-slate-900/50 rounded-lg border border-slate-100 dark:border-slate-800 transition-colors duration-200">
-              <p className="text-2xl font-bold text-slate-900 dark:text-white transition-colors duration-200">{totalCount}</p>
-              <p className="text-xs text-slate-500 dark:text-slate-400 font-medium transition-colors duration-200">Total Students</p>
-            </div>
-            <div className="text-center p-3 bg-emerald-50 dark:bg-emerald-900/20 rounded-lg border border-emerald-100 dark:border-emerald-800 transition-colors duration-200">
-              <p className="text-2xl font-bold text-emerald-700 dark:text-emerald-400 transition-colors duration-200">{presentCount}</p>
-              <p className="text-xs text-emerald-600 dark:text-emerald-500 font-medium transition-colors duration-200">Present</p>
-            </div>
-            <div className="text-center p-3 bg-rose-50 dark:bg-rose-900/20 rounded-lg border border-rose-100 dark:border-rose-800 transition-colors duration-200">
-              <p className="text-2xl font-bold text-rose-700 dark:text-rose-400 transition-colors duration-200">{absentCount}</p>
-              <p className="text-xs text-rose-600 dark:text-rose-500 font-medium transition-colors duration-200">Absent</p>
-            </div>
-          </div>
-
-          {/* Actions Row */}
-          <div className="flex flex-wrap gap-3">
-            {!showCamera ? (
-              <Button variant="outline" onClick={startCamera}>
-                <Camera className="w-4 h-4 mr-2" /> Open Camera
-              </Button>
-            ) : (
-              <Button variant="danger" onClick={stopCamera}>
-                <Camera className="w-4 h-4 mr-2" /> Close Camera
-              </Button>
-            )}
-            {!isSubmitted && (
-              <Button onClick={handleSubmitSession} isLoading={submitting}>
-                <Send className="w-4 h-4 mr-2" /> Submit Attendance
-              </Button>
-            )}
-            {isSubmitted && (
-              <p className="text-sm text-emerald-600 dark:text-emerald-400 font-medium flex items-center gap-1 self-center transition-colors duration-200">
-                <CheckCircle2 className="w-4 h-4" />
-                Submitted — modifications allowed until midnight today
-              </p>
-            )}
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* Camera Modal */}
-      <Modal isOpen={showCamera} onClose={stopCamera} title="Face Recognition Camera">
-        <div className="space-y-4">
-          <div className="relative bg-black rounded-lg overflow-hidden aspect-video">
-            <video
-              ref={videoRef}
-              autoPlay
-              playsInline
-              muted
-              className="w-full h-full object-cover"
+      {/* Main layout: Desk grid + Right summary side panel (Mockup 2) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Desk Grid (handles 80+ students smoothly) */}
+        <div className="lg:col-span-8 space-y-4">
+          {totalCount > 20 && (
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Find a student by name or USN..."
+              aria-label="Find a student"
+              className="w-full min-h-[44px] px-4 rounded-[12px] border-2 border-border-ink bg-surface text-ink font-semibold"
             />
-            <canvas ref={canvasRef} className="hidden" />
-            {recognizing && (
-              <div className="absolute inset-0 bg-black/40 flex items-center justify-center">
-                <div className="flex flex-col items-center gap-2">
-                  <ScanFace className="w-10 h-10 text-white animate-pulse" />
-                  <p className="text-white text-sm font-medium">Recognizing faces...</p>
-                </div>
-              </div>
-            )}
-          </div>
+          )}
 
-          <Button onClick={captureAndRecognize} isLoading={recognizing} disabled={recognizing} className="w-full">
-            <ScanFace className="w-4 h-4 mr-2" /> Capture & Recognize
-          </Button>
+          {filteredRecords.length === 0 ? (
+            <div className="bg-surface border-2 border-border-ink rounded-[16px] p-8 text-center">
+              <p className="text-sm font-semibold text-muted">
+                No students match this class yet.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-4">
+              {filteredRecords.map((rec) => {
+                const isPresent = rec.status === 'present' || rec.status === 'late' || rec.status === 'excused';
+                const isCheck = !isPresent && Boolean(rec.needs_review);
+                const statusText = isPresent
+                  ? rec.status === 'late'
+                    ? 'Present (late)'
+                    : rec.status === 'excused'
+                      ? 'Excused'
+                      : 'Present'
+                  : isCheck
+                    ? 'Please check'
+                    : 'Not seen';
 
-          {/* Recognition Results */}
-          {lastRecognitionResult && (
-            <div className="space-y-2">
-              {lastRecognitionResult.recognized.length > 0 && (
-                <div className="bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800 rounded-lg p-3 transition-colors duration-200">
-                  <p className="text-sm font-semibold text-emerald-800 dark:text-emerald-300 mb-1 transition-colors duration-200">
-                    Recognized ({lastRecognitionResult.recognized.length}):
-                  </p>
-                  <ul className="space-y-1">
-                    {lastRecognitionResult.recognized.map((r) => (
-                      <li key={r.student_id} className="text-sm text-emerald-700 dark:text-emerald-400 flex items-center gap-2 transition-colors duration-200">
-                        <UserCheck className="w-4 h-4" />
-                        <span className="font-medium">{r.usn}</span> — {r.name}
-                        <span className="text-emerald-500 dark:text-emerald-600 text-xs transition-colors duration-200">({(r.score * 100).toFixed(1)}%)</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              {lastRecognitionResult.unknown_count > 0 && (
-                <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg p-3 transition-colors duration-200">
-                  <p className="text-sm text-amber-800 dark:text-amber-300 transition-colors duration-200">
-                    <UserX className="w-4 h-4 inline mr-1" />
-                    {lastRecognitionResult.unknown_count} unknown face(s) detected
-                  </p>
-                </div>
-              )}
-              {lastRecognitionResult.recognized.length === 0 && lastRecognitionResult.unknown_count === 0 && (
-                <div className="bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 rounded-lg p-3 transition-colors duration-200">
-                  <p className="text-sm text-slate-600 dark:text-slate-400 transition-colors duration-200">No faces detected in this frame.</p>
-                </div>
-              )}
+                const tileStyle = isCheck
+                  ? 'bg-surface-check border-2 border-border-ink'
+                  : isPresent
+                    ? 'bg-surface border-2 border-border-ink'
+                    : 'bg-surface-alt border-2 border-dashed border-border-ink';
+
+                const firstName = (rec.student_name || rec.student_usn || 'Student').split(' ')[0];
+
+                return (
+                  <button
+                    key={rec.student_id}
+                    type="button"
+                    disabled={togglingId === rec.student_id}
+                    onClick={() => applyRecordStatus(rec, isPresent ? 'absent' : 'present')}
+                    className={`rounded-[16px] p-3.5 sm:p-4 flex flex-col items-center text-center gap-2 min-h-[144px] cursor-pointer transition-transform active:scale-[0.98] disabled:opacity-60 ${tileStyle}`}
+                    aria-label={`${rec.student_name}, ${statusText}. Click to toggle attendance.`}
+                  >
+                    {isPresent || isCheck ? (
+                      <StudentAvatar seed={rec.student_name || rec.student_usn || 's'} size={68} />
+                    ) : (
+                      <NotSeenPlaceholder size={68} />
+                    )}
+                    <div className="min-w-0 w-full">
+                      <p className="text-sm font-extrabold text-ink truncate">{firstName}</p>
+                      <p className="text-xs font-semibold text-muted whitespace-nowrap">{statusText}</p>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>
-      </Modal>
 
-      {/* Attendance Table */}
-      {session.records.length > 0 ? (
-        <Table>
-          <Thead>
-            <Tr>
-              <Th>USN</Th>
-              <Th>Name</Th>
-              <Th>Status</Th>
-              <Th>Source</Th>
-              <Th>Action</Th>
-            </Tr>
-          </Thead>
-          <Tbody>
-            {session.records.map((record) => (
-              <Tr key={record.student_id}>
-                <Td>
-                  <span className="font-mono text-sm">{record.student_usn || '—'}</span>
-                </Td>
-                <Td>{record.student_name || '—'}</Td>
-                <Td>
-                  <Badge variant={record.status === 'present' ? 'success' : 'danger'}>
-                    {record.status === 'present' ? (
-                      <span className="flex items-center gap-1">
-                        <CheckCircle2 className="w-3 h-3" /> Present
-                      </span>
-                    ) : (
-                      <span className="flex items-center gap-1">
-                        <XCircle className="w-3 h-3" /> Absent
-                      </span>
-                    )}
-                  </Badge>
-                </Td>
-                <Td>
-                  <Badge variant={record.marking_method === 'face_recognition' ? 'info' : 'default'}>
-                    {record.marking_method === 'face_recognition' ? (
-                      <span className="flex items-center gap-1">
-                        <ScanFace className="w-3 h-3" /> Face
-                      </span>
-                    ) : (
-                      'Manual'
-                    )}
-                  </Badge>
-                </Td>
-                <Td>
-                  <Button
-                    variant={record.status === 'present' ? 'danger' : 'primary'}
-                    size="sm"
-                    onClick={() => handleToggleStatus(record)}
-                    isLoading={togglingId === record.student_id}
-                    disabled={togglingId === record.student_id}
-                  >
-                    {record.status === 'present' ? 'Mark Absent' : 'Mark Present'}
+        {/* Right Side Panel matching Mockup 2 */}
+        <aside className="lg:col-span-4 bg-surface border-2 border-border-ink rounded-[16px] p-5 space-y-5 lg:sticky lg:top-6">
+          <div>
+            <p className="font-display text-5xl text-ink tabular-nums leading-none">
+              {presentRecords.length} of {totalCount}
+            </p>
+            <p className="text-sm font-semibold text-muted mt-1.5">present so far</p>
+          </div>
+
+          <div className="border-t-2 border-line pt-5 space-y-3">
+            {activeCheck ? (
+              <>
+                <h2 className="font-display text-2xl text-ink">
+                  Is this {(activeCheck.student_name || '').split(' ')[0]}?
+                </h2>
+                <p className="text-sm font-semibold text-muted">
+                  The face was blurry or at an angle.
+                </p>
+                <div className="grid grid-cols-2 gap-3 pt-1">
+                  <Button onClick={() => applyRecordStatus(activeCheck, 'present')}>
+                    Yes
                   </Button>
-                </Td>
-              </Tr>
-            ))}
-          </Tbody>
-        </Table>
-      ) : (
-        <Card className="border-dashed border-2 border-slate-300 dark:border-slate-700 transition-colors duration-200">
-          <CardContent>
-            <div className="text-center py-8">
-              <UserX className="w-12 h-12 text-slate-400 dark:text-slate-500 mx-auto mb-3 transition-colors duration-200" />
-              <h3 className="text-lg font-semibold text-slate-700 dark:text-slate-300 transition-colors duration-200">No Students Found</h3>
-              <p className="text-sm text-slate-500 dark:text-slate-400 transition-colors duration-200">
-                No students match this semester/section in your department.
+                  <Button
+                    variant="secondary"
+                    onClick={() => applyRecordStatus(activeCheck, 'absent')}
+                  >
+                    No
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <p className="text-sm font-semibold text-muted">
+                No unclear faces to check right now.
               </p>
-            </div>
-          </CardContent>
-        </Card>
-      )}
+            )}
+          </div>
+
+          <div className="border-t-2 border-line pt-5 space-y-3">
+            <p className="text-sm font-semibold text-ink">{absentNamesText}</p>
+            <Button variant="secondary" className="w-full" onClick={startCamera}>
+              <Camera className="w-4 h-4" />
+              Scan again
+            </Button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/jpeg,image/png"
+              className="hidden"
+              onChange={handlePhotoUpload}
+            />
+            <Button
+              variant="secondary"
+              className="w-full"
+              isLoading={recognizing && !showCamera}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Upload className="w-4 h-4" />
+              Upload class photo
+            </Button>
+          </div>
+        </aside>
+      </div>
+
+      {/* Camera Scan Modal with live box overlay + continuous toggle */}
+      <Modal isOpen={showCamera} onClose={stopCamera} title="Scan the room">
+        <div className="space-y-4">
+          <div className="relative bg-[var(--ink)] rounded-[12px] overflow-hidden border-2 border-border-ink aspect-video">
+            <video ref={videoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
+            <canvas ref={canvasRef} className="hidden" />
+            <canvas
+              ref={overlayCanvasRef}
+              className="absolute inset-0 w-full h-full pointer-events-none object-cover"
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <label className="inline-flex items-center gap-2 text-sm font-extrabold text-ink cursor-pointer min-h-[44px]">
+              <input
+                type="checkbox"
+                checked={continuousScan}
+                onChange={(e) => setContinuousScan(e.target.checked)}
+                className="w-4 h-4 accent-[var(--blue)]"
+              />
+              Continuous scan (every 3s)
+            </label>
+            <span className="text-xs font-extrabold text-muted tabular-nums">
+              {presentRecords.length} of {totalCount} present
+              {unknownCount > 0 ? ` · ${unknownCount} unknown` : ''}
+            </span>
+          </div>
+
+          <Button onClick={captureFrame} isLoading={recognizing} className="w-full">
+            Take photo & mark faces
+          </Button>
+
+          {overlayFaces.length > 0 && (
+            <p className="text-xs font-semibold text-muted">
+              Found {overlayFaces.length} face(s). Passive anti-spoofing checks are basic; please
+              verify unclear faces in person.
+            </p>
+          )}
+        </div>
+      </Modal>
     </div>
   );
 }

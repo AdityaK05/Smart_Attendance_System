@@ -1,120 +1,123 @@
-# SMARTATTEND
+# SmartAttend
 
-SmartAttend is a modern, facial-recognition-based attendance management system built for educational institutions. It automates attendance tracking securely, accurately, and reliably.
+SmartAttend is a face-recognition college attendance system. A teacher scans the room with one photo, reviews any unclear faces on a desk grid, and saves. Students see their attendance, **bunk meter**, and can raise mistakes from their phone.
 
-## 1. Project Overview
-SmartAttend streamlines the process of marking attendance, enabling teachers to capture a live classroom image to automatically register student attendance based on facial embeddings. 
+- **Backend:** FastAPI, SQLAlchemy 2.0, Alembic, PostgreSQL with `pgvector`, InsightFace (`buffalo_l`), PyJWT
+- **Frontend:** React 19, TypeScript, Vite, Tailwind CSS v4
+- **Roles:** `primary_admin`, `hod`, `teacher`, `student`
 
-## 2. Main Features
-- **Facial Recognition Attendance**: Mark attendance for an entire classroom securely via a single image upload.
-- **Hierarchical Access**: Dedicated dashboards for Admins, HODs, Teachers, and Students.
-- **Role-Based Analytics**: Attendance metrics broken down by individual, session, and department.
-- **Extensive Reporting**: Generate and export reports in PDF and CSV format.
-- **Security-First**: Built with robust rate-limiting, JWT authentication, and strict RBAC isolated by department.
+## Quick Start (One Command)
 
-## 3. System Architecture
-SmartAttend is a decoupled application using a FastAPI backend and a React/TypeScript frontend. It stores structural data and face embeddings in PostgreSQL (using `pgvector`).
-
-## 4. Technology Stack
-- **Backend:** Python, FastAPI, SQLAlchemy, Alembic, insightface (Face embeddings)
-- **Frontend:** React, TypeScript, Vite, Tailwind CSS
-- **Database:** PostgreSQL with `pgvector` extension
-
-## 5. Role-Based Access
-- **Admin**: Manages global departments and creates Head of Department (HOD) accounts.
-- **HOD**: Manages teachers and students within a specific assigned department.
-- **Teacher**: Creates and manages attendance sessions for assigned classes.
-- **Student**: Registers their face data securely and tracks their own attendance record.
-
-## 6. Face Recognition Architecture
-The backend uses **InsightFace** (ArcFace) to generate 512-dimensional facial embeddings. Embeddings are stored efficiently in `pgvector`. Cosine similarity is computed directly inside the database to identify multiple faces in a single attendance image. *Raw images are never persisted.*
-
-## 7. Attendance Workflow
-1. Teacher selects a subject and creates an active session.
-2. Teacher uploads a live classroom photo.
-3. System identifies students and returns a tentative present list.
-4. Teacher can manually adjust the list before final submission.
-5. Corrections can be made on the same calendar day, but locked thereafter.
-
-## 8. Analytics
-- **Students**: See their overall attendance and subject-wise metrics.
-- **Teachers**: View attendance patterns and class engagement statistics.
-- **HODs/Admins**: Can visualize departmental attendance trends.
-
-## 9. Reports
-Teachers, HODs, and Admins can export detailed historical data (CSV or PDF) for auditing or accreditation purposes.
-
-## 10. Security
-- Tokens are short-lived.
-- Image uploads are strictly validated by MIME, extension, and content logic.
-- File sizes are capped and rate limiting shields sensitive endpoints from brute-force attempts.
-- Passwords follow robust bcrypt hashing.
-- API endpoints strictly reject Cross-Department Object Reference (IDOR) attempts.
-
-## 11. Demo Mode
-For demonstration without a live mailer or organization credentials, `DEMO_MODE=True` allows creation of test student and teacher accounts with simplified flows.
-
-## 12. Installation Requirements
-- Docker and Docker Compose
-- Node.js (v18+)
-- Python (3.11+)
-
-## 13. Environment Setup
-1. Clone the repository.
-2. Copy `backend/.env.example` to `backend/.env` and update necessary keys.
-3. Copy `frontend/.env.example` to `frontend/.env`.
-
-## 14. Database Setup
 ```bash
-docker-compose up -d
+cp .env.example .env
+# Edit .env and set a strong JWT_SECRET_KEY (>= 32 chars) and POSTGRES_PASSWORD
+docker compose up --build
 ```
 
-## 15. Backend Setup
+- **Frontend:** `http://localhost:5173`
+- **API:** `http://localhost:8000`
+- **Health:** `http://localhost:8000/health` and `http://localhost:8000/health/ready`
+
+## Local Development (Without Docker)
+
+### Backend (Python 3.12)
 ```bash
-cd backend
-python -m venv venv
-# Activate venv
-pip install -r requirements.txt
+python -m venv .venv
+# Windows: .venv\Scripts\activate  |  macOS/Linux: source .venv/bin/activate
+pip install -r requirements-dev.txt
 alembic upgrade head
 uvicorn app.main:app --reload
 ```
 
-## 16. Frontend Setup
+Bootstrap the first admin account:
+```bash
+ADMIN_EMAIL=admin@example.edu ADMIN_PASSWORD='ChangeMeNow123!' python -m app.scripts.create_admin
+```
+
+Run backend tests (no `PYTHONPATH` needed):
+```bash
+pytest
+```
+
+### Frontend (Node 22+)
 ```bash
 cd frontend
-npm install
+cp .env.example .env.development
+npm ci
 npm run dev
 ```
 
-## 17. Running the Application
-Access the frontend at `http://localhost:5173`. Access API docs at `http://localhost:8000/docs`.
-
-## 18. Running Tests
+Build and lint:
 ```bash
-cd backend
-pytest tests/ -v
-```
-
-## 19. Building Frontend
-```bash
-cd frontend
 npm run build
+npm run lint
 ```
 
-## 20. Docker Usage
-For a fully containerized environment (if provided), simply run `docker-compose up --build`.
+## Security Highlights
 
-## 21. Project Structure
-- `backend/`: FastAPI application, routers, services, database models, alembic migrations.
-- `frontend/`: React Vite application, pages, components, API client.
-- `docs/`: In-depth architecture and handoff documents.
+- Refuses to start when `JWT_SECRET_KEY` is missing, default, or shorter than 32 characters.
+- Short-lived access tokens kept **in memory only**; rotating refresh tokens stored in `HttpOnly` `Secure` cookies with double-submit CSRF protection (`X-CSRF-Token`).
+- Tokens are immediately revoked on logout, password change, password reset, and deactivation via `token_version` + `refresh_tokens`.
+- Account + IP rate limiting with optional Redis backend (`REDIS_URL`) and `TRUSTED_PROXIES` header validation.
+- Strict image validation (MIME, size, real decode, min/max dimensions) and generic error messages on biometric endpoints.
+- Cross-department student transfers require approval from the receiving HOD.
+- CSV exports escape spreadsheet formulas (`=`, `+`, `-`, `@`); PDF exports use a Unicode TTF font.
+- API docs (`/docs`, `/redoc`) are disabled when `APP_ENV=production`.
+- Docker images run as non-root users.
 
-## 22. Known Limitations
-- **Capacity**: Target capacity of 70–80 students with 90-95% accuracy requires formal environmental validation; currently relies on standard test sets.
-- **Latency**: CPU-only model extraction for dense images takes longer; scaling may require GPU nodes.
-- **Rate-Limiting**: Currently implemented using in-memory structures, which is not suitable for horizontal scaling out of the box (requires Redis for multi-instance deployments).
+## Face Attendance & Privacy
 
-## 23. Future Improvements
-- Implement GPU offloading for InsightFace.
-- Integrate Redis for robust multi-node rate limiting and token blocking.
-- Add live webcam direct integration via WebRTC.
+- **Consent & Opt-Out:** Students accept a versioned biometric consent screen before enrolment, can opt out (manual attendance only), and can delete their face data at any time.
+- **Re-enrolment Approval:** Updating an enrolled face requires teacher or HOD approval.
+- **Duplicate Check:** Rejects enrolments closely matching another active student.
+- **Minimum 3 Good Frames & Liveness:** Passive blur/brightness/texture checks and inter-frame motion check during enrolment.
+  - **Honest limitation:** Passive heuristics detect static photos and blurry frames, **not** high-resolution video replays, 3D masks, or determined spoofing. Always confirm uncertain (`Please check`) matches in class.
+- **pgvector Cosine Search & One-to-One Matching:** Uses HNSW index on `face_embeddings(embedding)` in PostgreSQL so each detected face maps to at most one student.
+- **Retention Job:** Run periodically to delete embeddings for removed students and expired inactive vectors:
+  ```bash
+  python -m app.scripts.retention_cleanup
+  ```
+- **Threshold Tuning:** Evaluate FAR/FRR on your own labeled dataset:
+  ```bash
+  python scripts/tune_threshold.py path/to/dataset
+  ```
+
+## InsightFace Model License Notice
+
+The backend uses the InsightFace library and pretrained `buffalo_l` model weights. Per InsightFace's upstream licensing, the **pretrained models (`buffalo_l`) are released for non-commercial research purposes only**. If deploying SmartAttend commercially or institution-wide, review the upstream InsightFace license or substitute a commercially licensed face-embedding model.
+
+## Database Backups
+
+Example PostgreSQL backup & restore commands:
+```bash
+# Backup
+pg_dump -Fc -h "$POSTGRES_HOST" -p "$POSTGRES_PORT" -U "$POSTGRES_USER" "$POSTGRES_DB" > smartattend_$(date +%F).dump
+
+# Restore
+pg_restore -c -h "$POSTGRES_HOST" -p "$POSTGRES_PORT" -U "$POSTGRES_USER" -d "$POSTGRES_DB" smartattend_YYYY-MM-DD.dump
+```
+
+## Project Structure
+
+```
+app/
+  api/          FastAPI routers (auth, admin, hod, face, attendance, analytics, reports, academics)
+  core/         config, database, deps, logging, rate_limit, security
+  models/       SQLAlchemy models (including pgvector embeddings, refresh tokens, holidays, corrections)
+  schemas/      Strict Pydantic v2 request/response schemas
+  services/     face_service, analytics_service, report_service, email_service, audit
+  scripts/      create_admin, seed_demo_data (DEMO_MODE only), retention_cleanup
+  utils/        zoneinfo timezone helpers
+alembic/        Database migrations (with pgvector HNSW index)
+frontend/       React 19 + TypeScript + Vite + Tailwind v4 SPA
+scripts/        tune_threshold and benchmark scripts
+tests/          Backend pytest suite
+.github/        CI workflow (ruff, pytest with pgvector, build, lint, audits)
+```
+
+## Configuration You Must Supply for Production
+
+1. Production domain (`FRONTEND_URL`, `VITE_SITE_URL`, `CORS_ORIGINS`, `COOKIE_DOMAIN`).
+2. `JWT_SECRET_KEY` (random >= 32 chars), `POSTGRES_PASSWORD`, `COOKIE_SECURE=true`, `APP_ENV=production`.
+3. SMTP credentials (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL`) for password reset emails.
+4. Optional `REDIS_URL` and `TRUSTED_PROXIES` for multi-worker deployments behind a reverse proxy.

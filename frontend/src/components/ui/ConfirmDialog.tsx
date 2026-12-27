@@ -23,26 +23,16 @@ export function ConfirmDialog({
   isDestructive = false,
   isLoading = false,
   onConfirm,
-  onCancel
+  onCancel,
 }: ConfirmDialogProps) {
   return (
     <Modal isOpen={isOpen} onClose={isLoading ? () => {} : onCancel} title={title}>
-      <div className="mb-6 text-slate-600 dark:text-slate-300">
-        {message}
-      </div>
-      <div className="flex justify-end space-x-3 mt-6">
-        <Button 
-          variant="ghost" 
-          onClick={onCancel} 
-          disabled={isLoading}
-        >
+      <div className="mb-6 text-ink text-sm leading-relaxed">{message}</div>
+      <div className="flex justify-end gap-3">
+        <Button variant="secondary" onClick={onCancel} disabled={isLoading}>
           {cancelLabel}
         </Button>
-        <Button 
-          variant={isDestructive ? 'danger' : 'primary'} 
-          onClick={onConfirm} 
-          isLoading={isLoading}
-        >
+        <Button variant={isDestructive ? 'danger' : 'primary'} onClick={onConfirm} isLoading={isLoading}>
           {confirmLabel}
         </Button>
       </div>

@@ -1,7 +1,10 @@
-from sqlalchemy import Column, Integer, String, Boolean, ForeignKey, Enum
-from sqlalchemy.orm import relationship
 import enum
+
+from sqlalchemy import Boolean, Column, Enum, ForeignKey, Integer, String
+from sqlalchemy.orm import relationship
+
 from .base import Base, TimestampMixin
+
 
 class UserRole(str, enum.Enum):
     primary_admin = "primary_admin"
@@ -20,6 +23,7 @@ class User(TimestampMixin, Base):
     department_id = Column(Integer, ForeignKey("departments.id"), nullable=True, index=True)
     must_change_password = Column(Boolean, default=True, nullable=False)
     is_active = Column(Boolean, default=True, nullable=False)
+    token_version = Column(Integer, default=0, nullable=False)
 
     department = relationship("Department", back_populates="users")
     student_profile = relationship("StudentProfile", back_populates="user", uselist=False)

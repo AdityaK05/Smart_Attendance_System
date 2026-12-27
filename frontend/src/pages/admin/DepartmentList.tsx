@@ -1,9 +1,10 @@
 import { useState, useEffect } from 'react';
 import { Button } from '../../components/ui/Button';
 import { Table, Thead, Tbody, Tr, Th, Td } from '../../components/ui/Table';
+import { PageSkeleton } from '../../components/ui/Skeleton';
+import { usePageMeta } from '../../hooks/usePageMeta';
 import { getDepartments } from '../../services/admin.service';
 import type { Department } from '../../types/api';
-import { LoadingSpinner } from '../../components/ui/LoadingSpinner';
 import { DepartmentForm } from './DepartmentForm';
 
 export function DepartmentList() {
@@ -12,13 +13,16 @@ export function DepartmentList() {
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingDept, setEditingDept] = useState<Department | null>(null);
 
+  usePageMeta({
+    title: 'Departments — SmartAttend',
+    description: 'Create and edit college departments.',
+    noIndex: true,
+  });
+
   const fetchDepartments = async () => {
     setIsLoading(true);
     try {
-      const data = await getDepartments();
-      setDepartments(data);
-    } catch (err) {
-      console.error(err);
+      setDepartments(await getDepartments());
     } finally {
       setIsLoading(false);
     }
@@ -28,64 +32,44 @@ export function DepartmentList() {
     fetchDepartments();
   }, []);
 
-  const handleEdit = (dept: Department) => {
-    setEditingDept(dept);
-    setIsFormOpen(true);
-  };
-
-  const handleCreate = () => {
-    setEditingDept(null);
-    setIsFormOpen(true);
-  };
-
-  const handleFormClose = (didChange: boolean) => {
-    setIsFormOpen(false);
-    setEditingDept(null);
-    if (didChange) fetchDepartments();
-  };
-
-  if (isLoading) return <LoadingSpinner />;
+  if (isLoading) return <PageSkeleton />;
 
   return (
-    <div>
-      <div className="flex justify-between items-center mb-6">
-        <h1 className="text-2xl font-bold text-slate-900 dark:text-white transition-colors duration-200">Departments</h1>
-        <Button onClick={handleCreate}>Add Department</Button>
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <h1 className="font-display text-4xl text-ink">Departments</h1>
+        <Button onClick={() => { setEditingDept(null); setIsFormOpen(true); }}>Add department</Button>
       </div>
 
       <Table>
         <Thead>
           <Tr>
-            <Th>ID</Th>
-            <Th>Name</Th>
             <Th>Code</Th>
+            <Th>Name</Th>
             <Th>Actions</Th>
           </Tr>
         </Thead>
         <Tbody>
           {departments.map((dept) => (
             <Tr key={dept.id}>
-              <Td>{dept.id}</Td>
-              <Td className="font-medium">{dept.name}</Td>
-              <Td>{dept.code}</Td>
+              <Td className="font-mono font-bold">{dept.code}</Td>
+              <Td className="font-extrabold">{dept.name}</Td>
               <Td>
-                <Button variant="ghost" size="sm" onClick={() => handleEdit(dept)}>
+                <Button variant="secondary" size="sm" onClick={() => { setEditingDept(dept); setIsFormOpen(true); }}>
                   Edit
                 </Button>
               </Td>
             </Tr>
           ))}
           {departments.length === 0 && (
-            <Tr>
-              <Td colSpan={4} className="text-center text-slate-500 dark:text-slate-400 py-8">No departments found.</Td>
-            </Tr>
+            <Tr><Td colSpan={3} className="text-center text-muted py-8">No departments yet.</Td></Tr>
           )}
         </Tbody>
       </Table>
 
       <DepartmentForm
         isOpen={isFormOpen}
-        onClose={handleFormClose}
+        onClose={(didChange) => { setIsFormOpen(false); setEditingDept(null); if (didChange) fetchDepartments(); }}
         department={editingDept}
       />
     </div>

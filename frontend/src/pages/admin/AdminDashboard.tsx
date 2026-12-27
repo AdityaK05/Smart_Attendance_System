@@ -1,58 +1,108 @@
 import { useState, useEffect } from 'react';
-import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/Card';
-import { getDepartments, getHods } from '../../services/admin.service';
-import { LoadingSpinner } from '../../components/ui/LoadingSpinner';
-import { Building2, Users } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { Card, CardContent } from '../../components/ui/Card';
+import { Table, Thead, Tbody, Tr, Th, Td } from '../../components/ui/Table';
+import { PageSkeleton } from '../../components/ui/Skeleton';
+import { usePageMeta } from '../../hooks/usePageMeta';
+import { getDepartments, getHods, getAuditLogs } from '../../services/admin.service';
+import type { AuditLogItem } from '../../types/api';
 
 export function AdminDashboard() {
   const [stats, setStats] = useState({ departments: 0, hods: 0 });
+  const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
+  usePageMeta({
+    title: 'Admin home — SmartAttend',
+    description: 'Manage departments, HOD accounts and audit history.',
+    noIndex: true,
+  });
+
   useEffect(() => {
-    const fetchStats = async () => {
+    const fetchAll = async () => {
       try {
-        const [deps, hodsList] = await Promise.all([getDepartments(), getHods()]);
-        setStats({
-          departments: deps.length,
-          hods: hodsList.length,
-        });
-      } catch (err) {
-        console.error('Failed to fetch dashboard stats', err);
+        const [deps, hodsList, audit] = await Promise.all([
+          getDepartments(),
+          getHods(),
+          getAuditLogs({ limit: 8 }).catch(() => ({ total: 0, items: [] })),
+        ]);
+        setStats({ departments: deps.length, hods: hodsList.length });
+        setAuditLogs(audit.items);
       } finally {
         setIsLoading(false);
       }
     };
-    fetchStats();
+    fetchAll();
   }, []);
 
-  if (isLoading) return <LoadingSpinner />;
+  if (isLoading) return <PageSkeleton />;
 
   return (
-    <div>
-      <h1 className="text-2xl font-bold text-slate-900 dark:text-white mb-6 transition-colors duration-200">Admin Dashboard</h1>
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <Card className="hover:shadow-md transition-shadow">
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium text-slate-500 dark:text-slate-400">Total Departments</CardTitle>
-            <Building2 className="w-5 h-5 text-blue-500 dark:text-blue-400 opacity-75" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-4xl font-bold text-slate-900 dark:text-white">{stats.departments}</div>
-            <p className="text-slate-500 dark:text-slate-400 mt-2 text-sm transition-colors duration-200">Registered across system</p>
-          </CardContent>
-        </Card>
-        
-        <Card className="hover:shadow-md transition-shadow">
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium text-slate-500 dark:text-slate-400">Total HODs</CardTitle>
-            <Users className="w-5 h-5 text-emerald-500 dark:text-emerald-400 opacity-75" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-4xl font-bold text-slate-900 dark:text-white">{stats.hods}</div>
-            <p className="text-slate-500 dark:text-slate-400 mt-2 text-sm transition-colors duration-200">Active Heads of Department</p>
-          </CardContent>
-        </Card>
+    <div className="space-y-6">
+      <div>
+        <h1 className="font-display text-4xl text-ink">Admin home</h1>
+        <p className="text-sm font-semibold text-muted mt-1">
+          Set up departments and heads of department.
+        </p>
       </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        <Link to="/admin/departments" className="block">
+          <Card className="hover:bg-surface-alt h-full">
+            <CardContent className="space-y-1">
+              <p className="text-sm font-extrabold text-muted">Departments</p>
+              <p className="font-display text-5xl text-ink tabular-nums">{stats.departments}</p>
+              <p className="text-xs font-semibold text-muted">Click to add or edit</p>
+            </CardContent>
+          </Card>
+        </Link>
+        <Link to="/admin/hods" className="block">
+          <Card className="hover:bg-surface-alt h-full">
+            <CardContent className="space-y-1">
+              <p className="text-sm font-extrabold text-muted">Heads of department</p>
+              <p className="font-display text-5xl text-ink tabular-nums">{stats.hods}</p>
+              <p className="text-xs font-semibold text-muted">Click to manage accounts</p>
+            </CardContent>
+          </Card>
+        </Link>
+        <Link to="/admin/analytics" className="block">
+          <Card className="bg-blue text-[var(--white)] border-[var(--ink)] h-full">
+            <CardContent className="space-y-1">
+              <p className="text-sm font-extrabold opacity-90">System reports</p>
+              <p className="font-display text-3xl pt-2">View & export</p>
+              <p className="text-xs font-semibold opacity-90">CSV and PDF summaries</p>
+            </CardContent>
+          </Card>
+        </Link>
+      </div>
+
+      <section className="space-y-3">
+        <h2 className="font-body text-base font-extrabold text-ink">Recent activity</h2>
+        <Table>
+          <Thead>
+            <Tr>
+              <Th>Action</Th>
+              <Th>Target</Th>
+              <Th>By</Th>
+              <Th>When</Th>
+            </Tr>
+          </Thead>
+          <Tbody>
+            {auditLogs.length === 0 ? (
+              <Tr><Td colSpan={4} className="text-center text-muted py-6">No recent entries.</Td></Tr>
+            ) : (
+              auditLogs.map((log) => (
+                <Tr key={log.id}>
+                  <Td className="font-extrabold">{log.action.replace(/_/g, ' ')}</Td>
+                  <Td>{log.entity_type} #{log.entity_id}</Td>
+                  <Td>{log.actor_email || 'System'}</Td>
+                  <Td className="tabular-nums">{new Date(log.created_at).toLocaleString('en-IN')}</Td>
+                </Tr>
+              ))
+            )}
+          </Tbody>
+        </Table>
+      </section>
     </div>
   );
 }

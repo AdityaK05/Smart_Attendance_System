@@ -173,7 +173,7 @@ export function StudentForm({ isOpen, onClose, student }: StudentFormProps) {
             value={section}
             onChange={(e) => setSection(e.target.value.toUpperCase())}
             required
-            maxLength={1}
+            maxLength={10}
           />
         </div>
         

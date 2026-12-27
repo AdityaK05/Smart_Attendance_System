@@ -1,52 +1,67 @@
 """
-Phase 7: Attendance Session & Attendance Processing API.
+Attendance Session & Recognition API.
 
-Architecture:
-- Teacher creates a session for today's class context.
-- Teacher processes camera frames -> FaceService identifies students -> upsert attendance candidates.
-- Teacher manually marks/overrides attendance.
-- Teacher submits attendance.
-- Student views their own attendance history.
-- All modifications are restricted to the current calendar date (APP_TIMEZONE).
-
-Design decision: Option A — when a session is created, attendance records for all
-relevant students are pre-populated as ABSENT. Face recognition and manual marking
-flip records to PRESENT. This ensures every relevant student is always represented.
+Features:
+- Teacher assignment check (if assignments exist for a teacher, restricts them to assigned classes/subjects)
+- Multiple periods & subjects per day
+- Hardened recognize-frame (rate limit, strict image validation, generic errors,
+  active embeddings & active students only, pgvector cosine search on PostgreSQL,
+  one-to-one matching, "please check" uncertain band, face bboxes/names returned, off-event-loop)
+- Late & excused statuses
+- Undo / manual override
+- Post-day HOD-approved correction workflow
+- Shortage alert notifications on submit
+- Zero N+1 queries (eager loading throughout)
 """
 import logging
-from datetime import datetime
-
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, status
-from sqlalchemy.orm import Session
-from sqlalchemy import and_
+from datetime import datetime, timezone
 from typing import List
 
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
+from sqlalchemy.orm import Session, joinedload
+
+from app.core.config import settings
 from app.core.database import get_db
-from app.core.deps import get_current_active_user, require_role
-from app.models.user import User, UserRole
-from app.models.student import StudentProfile, StudentStatus
-from app.models.session import ClassSession, SessionStatus
+from app.core.deps import require_role
+from app.core.rate_limit import RateLimiter
 from app.models.attendance import AttendanceRecord, AttendanceStatus, MarkingMethod
+from app.models.correction import AttendanceCorrectionRequest, CorrectionStatus
 from app.models.face import FaceEmbedding
-from app.models.audit import AuditLog
+from app.models.session import ClassSession, SessionStatus
+from app.models.student import StudentProfile, StudentStatus
+from app.models.subject import Subject
+from app.models.teacher_assignment import TeacherAssignment
+from app.models.user import User
 from app.schemas.attendance import (
-    AttendanceSessionCreate,
-    AttendanceSessionResponse,
-    AttendanceSessionDetail,
     AttendanceRecordResponse,
     AttendanceRecordUpdate,
+    AttendanceSessionCreate,
+    AttendanceSessionDetail,
+    AttendanceSessionResponse,
+    CorrectionDecision,
+    CorrectionRequestCreate,
+    CorrectionRequestResponse,
     StudentAttendanceRecord,
+)
+from app.services.analytics_service import analytics_service
+from app.services.audit import log_audit
+from app.services.face_service import (
+    LIVENESS_LIMITATION_NOTE,
+    FaceRecognitionError,
+    face_service,
+    match_faces_one_to_one,
+    validate_uploaded_image,
 )
 from app.utils.timezone import get_current_date, get_current_datetime, is_attendance_date_modifiable
 
 logger = logging.getLogger(__name__)
 
+recognize_frame_limiter = RateLimiter(max_requests=30, window_seconds=60, namespace="recognize_frame")
+
 router = APIRouter(prefix="/attendance", tags=["attendance"])
 
-# ── Helpers ──
 
 def _build_record_response(record: AttendanceRecord) -> AttendanceRecordResponse:
-    """Converts a DB AttendanceRecord into the API response schema."""
     return AttendanceRecordResponse(
         id=record.id,
         session_id=record.session_id,
@@ -56,12 +71,38 @@ def _build_record_response(record: AttendanceRecord) -> AttendanceRecordResponse
         subject_id=record.subject_id,
         status=record.status.value,
         marking_method=record.marking_method.value,
+        confidence_score=record.confidence_score,
+        needs_review=bool(record.needs_review),
+        face_opted_out=bool(record.student.face_opted_out) if record.student else False,
         marked_at=record.marked_at,
     )
 
 
+def _build_session_response(s: ClassSession) -> AttendanceSessionResponse:
+    return AttendanceSessionResponse(
+        id=s.id,
+        teacher_id=s.teacher_id,
+        department_id=s.department_id,
+        subject_id=s.subject_id,
+        subject_name=s.subject.name if s.subject else None,
+        subject_code=s.subject.code if s.subject else None,
+        semester=s.semester,
+        section=s.section,
+        period_number=s.period_number or 1,
+        date=s.date,
+        started_at=s.started_at,
+        submitted_at=s.submitted_at,
+        status=s.status.value,
+    )
+
+
 def _get_session_or_404(session_id: int, db: Session) -> ClassSession:
-    session = db.query(ClassSession).filter(ClassSession.id == session_id).first()
+    session = (
+        db.query(ClassSession)
+        .options(joinedload(ClassSession.subject))
+        .filter(ClassSession.id == session_id)
+        .first()
+    )
     if not session:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Attendance session not found")
     return session
@@ -76,27 +117,120 @@ def _verify_modifiable(session: ClassSession):
     if not is_attendance_date_modifiable(session.date):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Attendance for this date can no longer be modified"
+            detail="Attendance for this date can no longer be modified. Submit a correction request for HOD approval.",
         )
 
 
-def _audit_log(db: Session, actor_id: int, action: str, entity_type: str, entity_id: str,
-               old_value: str = None, new_value: str = None, reason: str = None):
-    log = AuditLog(
-        actor_user_id=actor_id,
-        action=action,
-        entity_type=entity_type,
-        entity_id=str(entity_id),
-        old_value=old_value,
-        new_value=new_value,
-        reason=reason,
+def _verify_teacher_assignment(db: Session, teacher: User, body: AttendanceSessionCreate) -> None:
+    """
+    If teacher assignments exist in the database for this teacher, enforce that they can
+    only open sessions for their assigned class/subject context.
+    """
+    has_any = (
+        db.query(TeacherAssignment.id)
+        .filter(TeacherAssignment.teacher_id == teacher.id, TeacherAssignment.is_active == True)
+        .first()
     )
-    db.add(log)
+    if not has_any:
+        return
+
+    q = db.query(TeacherAssignment).filter(
+        TeacherAssignment.teacher_id == teacher.id,
+        TeacherAssignment.semester == body.semester,
+        TeacherAssignment.section == body.section,
+        TeacherAssignment.is_active == True,
+    )
+    if body.subject_id is not None:
+        q = q.filter(
+            (TeacherAssignment.subject_id == body.subject_id) | (TeacherAssignment.subject_id.is_(None))
+        )
+    if not q.first():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You are not assigned to this class or subject.",
+        )
+
+
+def _query_candidates_similarity(
+    db: Session,
+    query_embedding: List[float],
+    allowed_student_ids: List[int],
+) -> dict[int, float]:
+    """
+    Uses pgvector cosine distance (<=>) when running on PostgreSQL so the HNSW index is leveraged.
+    Falls back to Python cosine similarity on non-PostgreSQL dialects (e.g., unit tests).
+    """
+    if not allowed_student_ids:
+        return {}
+
+    bind = db.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        distance_expr = FaceEmbedding.embedding.cosine_distance(query_embedding).label("distance")
+        rows = (
+            db.query(FaceEmbedding.student_id, distance_expr)
+            .join(StudentProfile, StudentProfile.id == FaceEmbedding.student_id)
+            .join(User, User.id == StudentProfile.user_id)
+            .filter(
+                FaceEmbedding.student_id.in_(allowed_student_ids),
+                FaceEmbedding.is_active == True,
+                StudentProfile.status == StudentStatus.active,
+                StudentProfile.face_opted_out == False,
+                User.is_active == True,
+            )
+            .order_by(distance_expr)
+            .limit(min(len(allowed_student_ids), 25))
+            .all()
+        )
+        return {int(sid): float(1.0 - float(dist)) for sid, dist in rows if dist is not None}
+
+    # Fallback for SQLite unit tests
+    regs = (
+        db.query(FaceEmbedding)
+        .join(StudentProfile, StudentProfile.id == FaceEmbedding.student_id)
+        .join(User, User.id == StudentProfile.user_id)
+        .filter(
+            FaceEmbedding.student_id.in_(allowed_student_ids),
+            FaceEmbedding.is_active == True,
+            StudentProfile.status == StudentStatus.active,
+            StudentProfile.face_opted_out == False,
+            User.is_active == True,
+        )
+        .all()
+    )
+    scores: dict[int, float] = {}
+    for reg in regs:
+        emb = reg.embedding.tolist() if hasattr(reg.embedding, "tolist") else reg.embedding
+        scores[reg.student_id] = face_service.compute_similarity(query_embedding, emb)
+    return scores
 
 
 # ══════════════════════════════════════════════════
 # TEACHER ENDPOINTS
 # ══════════════════════════════════════════════════
+
+@router.get("/my-assignments")
+def get_my_assignments(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    rows = (
+        db.query(TeacherAssignment)
+        .options(joinedload(TeacherAssignment.subject))
+        .filter(TeacherAssignment.teacher_id == current_user.id, TeacherAssignment.is_active == True)
+        .all()
+    )
+    return [
+        {
+            "id": a.id,
+            "semester": a.semester,
+            "section": a.section,
+            "subject_id": a.subject_id,
+            "subject_name": a.subject.name if a.subject else None,
+            "subject_code": a.subject.code if a.subject else None,
+        }
+        for a in rows
+    ]
+
 
 @router.post("/sessions", response_model=AttendanceSessionResponse, status_code=status.HTTP_201_CREATED)
 def create_session(
@@ -104,72 +238,89 @@ def create_session(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role("teacher")),
 ):
-    """Create an attendance session for today. Pre-populates ABSENT records for all relevant students."""
     today = get_current_date()
     now = get_current_datetime()
 
-    # Prevent duplicate session for same teacher + semester + section + date
+    _verify_teacher_assignment(db, current_user, body)
+
+    if body.subject_id is not None:
+        subject = db.query(Subject).filter(
+            Subject.id == body.subject_id, Subject.department_id == current_user.department_id
+        ).first()
+        if not subject:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Subject not found in your department")
+
+    # Prevent duplicate session for same teacher + semester + section + period + subject + date
     existing = db.query(ClassSession).filter(
         ClassSession.teacher_id == current_user.id,
         ClassSession.semester == body.semester,
         ClassSession.section == body.section,
+        ClassSession.period_number == body.period_number,
+        ClassSession.subject_id == body.subject_id,
         ClassSession.date == today,
     ).first()
     if existing:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="An attendance session for this class context already exists today"
+            detail="An attendance session for this class and period already exists today",
         )
 
     session = ClassSession(
         teacher_id=current_user.id,
         department_id=current_user.department_id,
+        subject_id=body.subject_id,
         semester=body.semester,
         section=body.section,
+        period_number=body.period_number,
         date=today,
         started_at=now,
         status=SessionStatus.active,
     )
     db.add(session)
-    db.flush()  # Get session.id
+    db.flush()
 
-    # Pre-populate ABSENT records for all active students in this department/semester/section
-    students = db.query(StudentProfile).filter(
-        StudentProfile.user.has(
-            and_(User.department_id == current_user.department_id, User.is_active == True)
-        ),
-        StudentProfile.current_semester == body.semester,
-        StudentProfile.current_section == body.section,
-        StudentProfile.status == StudentStatus.active,
-    ).all()
+    students = (
+        db.query(StudentProfile)
+        .join(User, User.id == StudentProfile.user_id)
+        .filter(
+            User.department_id == current_user.department_id,
+            User.is_active == True,
+            StudentProfile.current_semester == body.semester,
+            StudentProfile.current_section == body.section,
+            StudentProfile.status == StudentStatus.active,
+        )
+        .all()
+    )
 
     for student in students:
-        record = AttendanceRecord(
-            session_id=session.id,
-            student_id=student.id,
-            subject_id=None,  # No subject in Phase 7 (deferred to timetable phase)
-            status=AttendanceStatus.absent,
-            marking_method=MarkingMethod.manual,
-            marked_at=now,
+        db.add(
+            AttendanceRecord(
+                session_id=session.id,
+                student_id=student.id,
+                subject_id=body.subject_id,
+                status=AttendanceStatus.absent,
+                marking_method=MarkingMethod.manual,
+                marked_at=now,
+            )
         )
-        db.add(record)
 
-    _audit_log(db, current_user.id, "session_created", "ClassSession", session.id,
-               new_value=f"date={today}, sem={body.semester}, sec={body.section}")
-    db.commit()
-    db.refresh(session)
-
-    return AttendanceSessionResponse(
-        id=session.id,
-        teacher_id=session.teacher_id,
-        department_id=session.department_id,
-        semester=session.semester,
-        section=session.section,
-        date=session.date,
-        started_at=session.started_at,
-        submitted_at=session.submitted_at,
-        status=session.status.value,
+    log_audit(
+        db,
+        current_user.id,
+        "session_created",
+        "ClassSession",
+        str(session.id),
+        new_value={
+            "date": str(today),
+            "sem": body.semester,
+            "sec": body.section,
+            "period": body.period_number,
+            "subject_id": body.subject_id,
+        },
     )
+    db.commit()
+    session = _get_session_or_404(session.id, db)
+    return _build_session_response(session)
 
 
 @router.get("/sessions/today", response_model=List[AttendanceSessionResponse])
@@ -177,22 +328,15 @@ def get_today_sessions(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role("teacher")),
 ):
-    """List this teacher's attendance sessions for today."""
     today = get_current_date()
-    sessions = db.query(ClassSession).filter(
-        ClassSession.teacher_id == current_user.id,
-        ClassSession.date == today,
-    ).all()
-
-    return [
-        AttendanceSessionResponse(
-            id=s.id, teacher_id=s.teacher_id, department_id=s.department_id,
-            semester=s.semester, section=s.section, date=s.date,
-            started_at=s.started_at, submitted_at=s.submitted_at,
-            status=s.status.value,
-        )
-        for s in sessions
-    ]
+    sessions = (
+        db.query(ClassSession)
+        .options(joinedload(ClassSession.subject))
+        .filter(ClassSession.teacher_id == current_user.id, ClassSession.date == today)
+        .order_by(ClassSession.period_number, ClassSession.id)
+        .all()
+    )
+    return [_build_session_response(s) for s in sessions]
 
 
 @router.get("/sessions/{session_id}", response_model=AttendanceSessionDetail)
@@ -201,108 +345,151 @@ def get_session(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role("teacher")),
 ):
-    """Get session details with full attendance list."""
     session = _get_session_or_404(session_id, db)
     _verify_session_ownership(session, current_user)
 
-    records = db.query(AttendanceRecord).filter(
-        AttendanceRecord.session_id == session.id
-    ).all()
+    records = (
+        db.query(AttendanceRecord)
+        .options(joinedload(AttendanceRecord.student))
+        .filter(AttendanceRecord.session_id == session.id)
+        .all()
+    )
+    records.sort(key=lambda r: (r.student.name.lower() if r.student and r.student.name else ""))
 
+    base = _build_session_response(session)
     return AttendanceSessionDetail(
-        id=session.id, teacher_id=session.teacher_id, department_id=session.department_id,
-        semester=session.semester, section=session.section, date=session.date,
-        started_at=session.started_at, submitted_at=session.submitted_at,
-        status=session.status.value,
+        **base.model_dump(),
         records=[_build_record_response(r) for r in records],
     )
 
 
 @router.post("/sessions/{session_id}/recognize-frame")
-def recognize_frame(
+async def recognize_frame(
     session_id: int,
+    request: Request,
     frame: UploadFile = File(...),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role("teacher")),
 ):
-    """
-    Process a single camera frame for face recognition.
-    Recognized students are upserted as PRESENT (source: FACE_RECOGNITION).
-    Unknown faces are ignored. Repeated recognitions do NOT create duplicate records.
-    """
+    recognize_frame_limiter(request, account_id=str(current_user.id))
+
     session = _get_session_or_404(session_id, db)
     _verify_session_ownership(session, current_user)
     _verify_modifiable(session)
 
-    from app.services.face_service import face_service
-    from app.core.config import settings
+    image_bytes = await validate_uploaded_image(frame)
 
-    image_bytes = frame.file.read()
     try:
-        detected_faces = face_service.detect_and_embed_faces(image_bytes)
-    except Exception as e:
-        logger.warning(f"Face detection error during attendance: {e}")
-        return {"recognized": [], "unknown_count": 0, "error": str(e)}
+        detected_faces = await face_service.detect_and_embed_faces_async(image_bytes)
+    except FaceRecognitionError:
+        return {
+            "recognized": [],
+            "uncertain": [],
+            "faces": [],
+            "unknown_count": 0,
+            "error": "Could not analyze image. Please retake with clear lighting.",
+        }
+    except Exception as exc:
+        logger.error(f"Unexpected recognition error: {type(exc).__name__}")
+        raise HTTPException(status_code=500, detail="Face recognition failed. Please try again.")
 
     now = get_current_datetime()
+
+    # Single query loads all records + student profiles for this session (zero N+1)
+    records = (
+        db.query(AttendanceRecord)
+        .options(joinedload(AttendanceRecord.student))
+        .filter(AttendanceRecord.session_id == session.id)
+        .all()
+    )
+    record_by_student = {r.student_id: r for r in records}
+    session_student_ids = list(record_by_student.keys())
+
+    usable_faces = [f for f in detected_faces if f["det_score"] >= 0.5]
+    per_face_scores = [
+        _query_candidates_similarity(db, f["embedding"], session_student_ids)
+        for f in usable_faces
+    ]
+
+    matches = match_faces_one_to_one(
+        [f["embedding"] for f in usable_faces],
+        [],
+        per_face_scores,
+        settings.FACE_RECOGNITION_THRESHOLD,
+        settings.FACE_UNCERTAIN_THRESHOLD,
+    )
+
     recognized = []
+    uncertain = []
+    faces_overlay = []
     unknown_count = 0
 
-    # Get all registered face embeddings for students in this session's context
-    session_student_ids = [r.student_id for r in 
-                          db.query(AttendanceRecord.student_id).filter(
-                              AttendanceRecord.session_id == session.id
-                          ).all()]
+    for face_data, match in zip(usable_faces, matches):
+        sid = match["student_id"]
+        score = match["score"]
+        match_status = match["status"]
+        quality_reason = face_data.get("quality", {}).get("reason", "ok")
 
-    registered_embeddings = db.query(FaceEmbedding).filter(
-        FaceEmbedding.student_id.in_(session_student_ids)
-    ).all()
-
-    for face_data in detected_faces:
-        if face_data["det_score"] < 0.5:
-            continue  # Skip low-confidence detections
-
-        best_match_student_id = None
-        best_score = -1.0
-
-        for reg in registered_embeddings:
-            # Handle both list and numpy array from pgvector
-            reg_emb_list = reg.embedding.tolist() if hasattr(reg.embedding, 'tolist') else reg.embedding
-            score = face_service.compute_similarity(face_data["embedding"], reg_emb_list)
-            
-            logger.info(f"Similarity Score Debug - Target Face vs Student {reg.student_id}: {score}")
-            
-            if score > best_score:
-                best_score = score
-                best_match_student_id = reg.student_id
-
-        logger.info(f"Best match for face: Student {best_match_student_id} with score {best_score}")
-
-        if best_score >= settings.FACE_RECOGNITION_THRESHOLD and best_match_student_id is not None:
-            # Upsert: mark as PRESENT if currently ABSENT
-            record = db.query(AttendanceRecord).filter(
-                AttendanceRecord.session_id == session.id,
-                AttendanceRecord.student_id == best_match_student_id,
-            ).first()
-
-            if record and record.status == AttendanceStatus.absent:
+        if match_status == "recognized" and sid in record_by_student:
+            record = record_by_student[sid]
+            student = record.student
+            if record.status == AttendanceStatus.absent:
                 record.status = AttendanceStatus.present
                 record.marking_method = MarkingMethod.face_recognition
+                record.confidence_score = score
+                record.needs_review = False
                 record.marked_at = now
-                record.marked_by = None  # System/face recognition
-
-            student = db.query(StudentProfile).filter(StudentProfile.id == best_match_student_id).first()
-            recognized.append({
-                "student_id": best_match_student_id,
+                record.marked_by = None
+            item = {
+                "student_id": sid,
                 "usn": student.usn if student else None,
                 "name": student.name if student else None,
-                "score": round(best_score, 4),
-            })
+                "score": score,
+                "bbox": face_data["bbox"],
+                "status": "recognized",
+                "reason": quality_reason,
+            }
+            recognized.append(item)
+            faces_overlay.append(item)
+        elif match_status == "uncertain" and sid in record_by_student:
+            record = record_by_student[sid]
+            student = record.student
+            if record.status == AttendanceStatus.absent:
+                record.needs_review = True
+                record.confidence_score = score
+            item = {
+                "student_id": sid,
+                "usn": student.usn if student else None,
+                "name": student.name if student else None,
+                "score": score,
+                "bbox": face_data["bbox"],
+                "status": "uncertain",
+                "reason": "The face was blurry or at an angle." if quality_reason != "ok" else "Please confirm this match.",
+            }
+            uncertain.append(item)
+            faces_overlay.append(item)
         else:
             unknown_count += 1
+            faces_overlay.append(
+                {
+                    "student_id": None,
+                    "usn": None,
+                    "name": "Unknown",
+                    "score": score,
+                    "bbox": face_data["bbox"],
+                    "status": "unknown",
+                    "reason": quality_reason,
+                }
+            )
 
     db.commit()
-    return {"recognized": recognized, "unknown_count": unknown_count}
+    return {
+        "recognized": recognized,
+        "uncertain": uncertain,
+        "faces": faces_overlay,
+        "unknown_count": unknown_count,
+        "liveness_note": LIVENESS_LIMITATION_NOTE,
+    }
 
 
 @router.patch("/sessions/{session_id}/records/{student_id}", response_model=AttendanceRecordResponse)
@@ -313,35 +500,40 @@ def update_record(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role("teacher")),
 ):
-    """Manually mark a student present or absent. Source becomes MANUAL."""
     session = _get_session_or_404(session_id, db)
     _verify_session_ownership(session, current_user)
     _verify_modifiable(session)
 
-    record = db.query(AttendanceRecord).filter(
-        AttendanceRecord.session_id == session.id,
-        AttendanceRecord.student_id == student_id,
-    ).first()
+    record = (
+        db.query(AttendanceRecord)
+        .options(joinedload(AttendanceRecord.student))
+        .filter(AttendanceRecord.session_id == session.id, AttendanceRecord.student_id == student_id)
+        .first()
+    )
     if not record:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Attendance record not found")
 
-    new_status = body.status.lower()
-    if new_status not in ("present", "absent"):
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Status must be 'present' or 'absent'")
-
     old_status = record.status.value
+    new_status = body.status.lower()
     now = get_current_datetime()
 
     record.status = AttendanceStatus(new_status)
     record.marking_method = MarkingMethod.manual
+    record.needs_review = False
     record.marked_at = now
     record.marked_by = current_user.id
 
-    _audit_log(db, current_user.id, "manual_attendance_change", "AttendanceRecord", record.id,
-               old_value=old_status, new_value=new_status)
+    log_audit(
+        db,
+        current_user.id,
+        "manual_attendance_change",
+        "AttendanceRecord",
+        str(record.id),
+        old_value=old_status,
+        new_value=new_status,
+    )
     db.commit()
     db.refresh(record)
-
     return _build_record_response(record)
 
 
@@ -351,7 +543,6 @@ def submit_session(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role("teacher")),
 ):
-    """Submit attendance. Teacher can still modify on the same day."""
     session = _get_session_or_404(session_id, db)
     _verify_session_ownership(session, current_user)
     _verify_modifiable(session)
@@ -360,16 +551,197 @@ def submit_session(
     session.status = SessionStatus.submitted
     session.submitted_at = now
 
-    _audit_log(db, current_user.id, "attendance_submitted", "ClassSession", session.id)
+    log_audit(db, current_user.id, "attendance_submitted", "ClassSession", str(session.id))
+    db.flush()
+    analytics_service.check_and_notify_shortage(db, session.id)
     db.commit()
-    db.refresh(session)
+    session = _get_session_or_404(session.id, db)
+    return _build_session_response(session)
 
-    return AttendanceSessionResponse(
-        id=session.id, teacher_id=session.teacher_id, department_id=session.department_id,
-        semester=session.semester, section=session.section, date=session.date,
-        started_at=session.started_at, submitted_at=session.submitted_at,
-        status=session.status.value,
+
+# ══════════════════════════════════════════════════
+# POST-DAY HOD-APPROVED CORRECTIONS
+# ══════════════════════════════════════════════════
+
+@router.post("/correction-requests", response_model=CorrectionRequestResponse, status_code=status.HTTP_201_CREATED)
+def create_correction_request(
+    body: CorrectionRequestCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    record = (
+        db.query(AttendanceRecord)
+        .options(joinedload(AttendanceRecord.session), joinedload(AttendanceRecord.student))
+        .filter(AttendanceRecord.id == body.attendance_record_id)
+        .first()
     )
+    if not record or not record.session:
+        raise HTTPException(status_code=404, detail="Attendance record not found")
+    if record.session.teacher_id != current_user.id:
+        raise HTTPException(status_code=403, detail="You do not own this session")
+
+    req = AttendanceCorrectionRequest(
+        attendance_record_id=record.id,
+        requested_by=current_user.id,
+        requested_status=body.requested_status,
+        reason=body.reason,
+        status=CorrectionStatus.pending,
+    )
+    db.add(req)
+    db.flush()
+    log_audit(
+        db,
+        current_user.id,
+        "request_attendance_correction",
+        "AttendanceCorrectionRequest",
+        str(req.id),
+        old_value=record.status.value,
+        new_value=body.requested_status,
+        reason=body.reason,
+    )
+    db.commit()
+    db.refresh(req)
+
+    return CorrectionRequestResponse(
+        id=req.id,
+        attendance_record_id=req.attendance_record_id,
+        session_id=record.session_id,
+        session_date=record.session.date,
+        student_name=record.student.name if record.student else None,
+        student_usn=record.student.usn if record.student else None,
+        current_status=record.status.value,
+        requested_status=req.requested_status,
+        reason=req.reason,
+        status=req.status.value,
+        created_at=req.created_at,
+    )
+
+
+@router.get("/correction-requests", response_model=List[CorrectionRequestResponse])
+def list_correction_requests(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role("hod", "teacher")),
+):
+    rows = (
+        db.query(AttendanceCorrectionRequest)
+        .options(
+            joinedload(AttendanceCorrectionRequest.attendance_record).joinedload(AttendanceRecord.session),
+            joinedload(AttendanceCorrectionRequest.attendance_record).joinedload(AttendanceRecord.student),
+        )
+        .order_by(AttendanceCorrectionRequest.created_at.desc())
+        .all()
+    )
+    items = []
+    for req in rows:
+        rec = req.attendance_record
+        sess = rec.session if rec else None
+        if not sess:
+            continue
+        if current_user.role.value == "teacher" and sess.teacher_id != current_user.id:
+            continue
+        if current_user.role.value == "hod" and sess.department_id != current_user.department_id:
+            continue
+        items.append(
+            CorrectionRequestResponse(
+                id=req.id,
+                attendance_record_id=req.attendance_record_id,
+                session_id=sess.id,
+                session_date=sess.date,
+                student_name=rec.student.name if rec.student else None,
+                student_usn=rec.student.usn if rec.student else None,
+                current_status=rec.status.value,
+                requested_status=req.requested_status,
+                reason=req.reason,
+                status=req.status.value,
+                review_comment=req.review_comment,
+                created_at=req.created_at,
+                reviewed_at=req.reviewed_at,
+            )
+        )
+    return items
+
+
+@router.post("/correction-requests/{request_id}/approve")
+def approve_correction_request(
+    request_id: int,
+    body: CorrectionDecision = CorrectionDecision(),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role("hod")),
+):
+    req = (
+        db.query(AttendanceCorrectionRequest)
+        .options(joinedload(AttendanceCorrectionRequest.attendance_record).joinedload(AttendanceRecord.session))
+        .filter(AttendanceCorrectionRequest.id == request_id)
+        .first()
+    )
+    if not req or not req.attendance_record or not req.attendance_record.session:
+        raise HTTPException(status_code=404, detail="Correction request not found")
+    if req.attendance_record.session.department_id != current_user.department_id:
+        raise HTTPException(status_code=403, detail="Access denied to this department")
+    if req.status != CorrectionStatus.pending:
+        raise HTTPException(status_code=400, detail="Request already decided")
+
+    rec = req.attendance_record
+    old_status = rec.status.value
+    rec.status = AttendanceStatus(req.requested_status)
+    rec.marking_method = MarkingMethod.manual
+    rec.marked_by = current_user.id
+    rec.marked_at = datetime.now(timezone.utc)
+
+    req.status = CorrectionStatus.approved
+    req.reviewed_by = current_user.id
+    req.reviewed_at = datetime.now(timezone.utc)
+    req.review_comment = body.comment
+
+    log_audit(
+        db,
+        current_user.id,
+        "approve_attendance_correction",
+        "AttendanceRecord",
+        str(rec.id),
+        old_value=old_status,
+        new_value=req.requested_status,
+        reason=f"{req.reason} | HOD: {body.comment or 'approved'}",
+    )
+    db.commit()
+    return {"message": "Correction approved and applied."}
+
+
+@router.post("/correction-requests/{request_id}/reject")
+def reject_correction_request(
+    request_id: int,
+    body: CorrectionDecision = CorrectionDecision(),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role("hod")),
+):
+    req = (
+        db.query(AttendanceCorrectionRequest)
+        .options(joinedload(AttendanceCorrectionRequest.attendance_record).joinedload(AttendanceRecord.session))
+        .filter(AttendanceCorrectionRequest.id == request_id)
+        .first()
+    )
+    if not req or not req.attendance_record or not req.attendance_record.session:
+        raise HTTPException(status_code=404, detail="Correction request not found")
+    if req.attendance_record.session.department_id != current_user.department_id:
+        raise HTTPException(status_code=403, detail="Access denied to this department")
+    if req.status != CorrectionStatus.pending:
+        raise HTTPException(status_code=400, detail="Request already decided")
+
+    req.status = CorrectionStatus.rejected
+    req.reviewed_by = current_user.id
+    req.reviewed_at = datetime.now(timezone.utc)
+    req.review_comment = body.comment
+
+    log_audit(
+        db,
+        current_user.id,
+        "reject_attendance_correction",
+        "AttendanceCorrectionRequest",
+        str(req.id),
+        reason=body.comment,
+    )
+    db.commit()
+    return {"message": "Correction rejected."}
 
 
 # ══════════════════════════════════════════════════
@@ -378,33 +750,38 @@ def submit_session(
 
 student_router = APIRouter(prefix="/student", tags=["student-attendance"])
 
+
 @student_router.get("/attendance", response_model=List[StudentAttendanceRecord])
 def get_student_attendance(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role("student")),
 ):
-    """
-    Student views their own attendance history.
-    Only shows records from submitted sessions.
-    Identity comes from JWT — no arbitrary student_id parameter.
-    """
-    student = db.query(StudentProfile).filter(
-        StudentProfile.user_id == current_user.id
-    ).first()
+    student = db.query(StudentProfile).filter(StudentProfile.user_id == current_user.id).first()
     if not student:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student profile not found")
 
-    records = db.query(AttendanceRecord).join(ClassSession).filter(
-        AttendanceRecord.student_id == student.id,
-        ClassSession.status == SessionStatus.submitted,
-    ).order_by(ClassSession.date.desc()).all()
+    records = (
+        db.query(AttendanceRecord)
+        .options(joinedload(AttendanceRecord.session).joinedload(ClassSession.subject))
+        .join(ClassSession, ClassSession.id == AttendanceRecord.session_id)
+        .filter(
+            AttendanceRecord.student_id == student.id,
+            ClassSession.status == SessionStatus.submitted,
+        )
+        .order_by(ClassSession.date.desc(), ClassSession.period_number.desc())
+        .all()
+    )
 
     return [
         StudentAttendanceRecord(
+            id=r.id,
             date=r.session.date,
             status=r.status.value,
             marking_method=r.marking_method.value,
             session_id=r.session_id,
+            subject_id=r.subject_id or r.session.subject_id,
+            subject_name=r.session.subject.name if r.session.subject else None,
+            period_number=r.session.period_number or 1,
         )
         for r in records
     ]

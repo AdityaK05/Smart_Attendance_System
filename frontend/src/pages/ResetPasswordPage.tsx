@@ -1,9 +1,11 @@
 import { useState, useEffect } from 'react';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { resetPassword } from '../services/auth.service';
+import { usePageMeta } from '../hooks/usePageMeta';
 import { Button } from '../components/ui/Button';
 import { Input } from '../components/ui/Input';
 import { ErrorMessage } from '../components/ui/ErrorMessage';
+import { getErrorDetail } from '../types/api';
 
 export function ResetPasswordPage() {
   const [searchParams] = useSearchParams();
@@ -16,30 +18,31 @@ export function ResetPasswordPage() {
   const [success, setSuccess] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
 
+  usePageMeta({
+    title: 'Set new password — SmartAttend',
+    description: 'Choose a new password for your SmartAttend account.',
+    noIndex: true,
+  });
+
   useEffect(() => {
-    if (!token) {
-      setError('Invalid or missing reset token.');
-    }
+    if (!token) setError('Invalid or missing reset link.');
   }, [token]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!token) return;
-    
     if (password !== confirmPassword) {
       setError('Passwords do not match.');
       return;
     }
-    
     setError('');
     setIsLoading(true);
-
     try {
       await resetPassword(token, password);
       setSuccess(true);
-      setTimeout(() => navigate('/login'), 3000);
-    } catch (err: any) {
-      setError(err.detail || 'Failed to reset password.');
+      window.setTimeout(() => navigate('/login'), 2500);
+    } catch (err: unknown) {
+      setError(getErrorDetail(err, 'Could not reset your password.'));
     } finally {
       setIsLoading(false);
     }
@@ -47,50 +50,47 @@ export function ResetPasswordPage() {
 
   if (success) {
     return (
-      <div className="text-center">
-        <div className="mx-auto flex items-center justify-center h-12 w-12 rounded-full bg-green-100 mb-4">
-          <svg className="h-6 w-6 text-green-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M5 13l4 4L19 7" />
-          </svg>
-        </div>
-        <h2 className="text-2xl font-bold text-slate-900 dark:text-white mb-2 transition-colors duration-200">Password Reset Successful</h2>
-        <p className="text-slate-600 dark:text-slate-400 mb-6 transition-colors duration-200">
-          You will be redirected to the login page shortly.
-        </p>
-        <Link to="/login" className="text-blue-600 dark:text-blue-400 font-medium hover:text-blue-500 dark:hover:text-blue-300 transition-colors duration-200">
-          Click here to login now
+      <div className="space-y-4">
+        <h1 className="font-display text-3xl text-ink">Password updated</h1>
+        <p className="text-sm font-semibold text-muted">Sending you to sign in...</p>
+        <Link to="/login" className="text-sm font-extrabold text-blue hover:underline">
+          Sign in now
         </Link>
       </div>
     );
   }
 
   return (
-    <div>
-      <h2 className="text-2xl font-bold text-slate-900 dark:text-white mb-6 text-center transition-colors duration-200">Set New Password</h2>
-      
+    <div className="space-y-5">
+      <div className="space-y-1">
+        <h1 className="font-display text-3xl text-ink">Set new password</h1>
+        <p className="text-sm font-semibold text-muted">
+          Use at least 10 characters with upper and lower case letters, a number, and a symbol.
+        </p>
+      </div>
+
       <form onSubmit={handleSubmit} className="space-y-4">
         <ErrorMessage message={error} />
-        
         <Input
-          label="New Password"
+          label="New password"
           type="password"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
           required
+          minLength={10}
           disabled={!token}
         />
-        
         <Input
-          label="Confirm New Password"
+          label="Confirm new password"
           type="password"
           value={confirmPassword}
           onChange={(e) => setConfirmPassword(e.target.value)}
           required
+          minLength={10}
           disabled={!token}
         />
-        
         <Button type="submit" className="w-full" isLoading={isLoading} disabled={!token}>
-          Save Password
+          Save password
         </Button>
       </form>
     </div>

@@ -1,15 +1,16 @@
 import os
-import time
-import time
 import platform
+import time
+from pathlib import Path
+
 import cv2
 import numpy as np
-from pathlib import Path
 
 # Provide hardware info
 import onnxruntime as ort
 
 from app.services.face_service import face_service
+
 
 def get_hardware_info():
     uname = platform.uname()
@@ -87,27 +88,11 @@ def run_latency_benchmark():
         bboxes, kpss = det_model.detect(img, max_num=count)
         det_time = (time.perf_counter() - t0) * 1000
         
-        # 2. Embedding
-        t1 = time.perf_counter()
-        embeddings = []
-        if bboxes is not None and len(bboxes) > 0:
-            rec_model = face_service._model.models['recognition']
-            # We need to construct Face objects or call get_feat
-            for i in range(len(bboxes)):
-                # This is a rough estimation of the embedding loop InsightFace uses internally
-                bbox = bboxes[i, 0:4]
-                det_score = bboxes[i, 4]
-                kps = kpss[i] if kpss is not None else None
-                # Let's just use the main get() function for accuracy of timing the whole pipeline
-                pass
-                
-        # Better approach: Just use get() and measure the whole extraction pipeline
+        # Measure full extraction pipeline (detection + embedding)
         t0_total = time.perf_counter()
         faces = face_service._model.get(img)
         extract_time = (time.perf_counter() - t0_total) * 1000
         
-        # Since we can't easily decouple them without reimplementing get(), 
-        # let's report det_time and assume embedding = extract_time - det_time
         emb_time = max(0, extract_time - det_time)
         
         detected_count = len(faces)

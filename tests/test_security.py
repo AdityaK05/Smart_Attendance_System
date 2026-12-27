@@ -5,31 +5,26 @@ Tests authentication hardening, authorization (IDOR), password/reset security,
 rate limiting, biometric endpoint validation, request validation, error handling,
 audit log safety, and health endpoint.
 """
-import pytest
-import io
-import csv
-import time
 from datetime import datetime, timedelta, timezone
-from unittest.mock import patch
 
+import jwt
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
-from jose import jwt
 
-from app.main import app
-from app.core.database import get_db
 from app.core.config import settings
+from app.core.database import get_db
 from app.core.security import (
-    get_password_hash, create_access_token,
-    generate_reset_token, hash_reset_token,
+    create_access_token,
+    generate_reset_token,
+    get_password_hash,
 )
-from app.models.user import User, UserRole
-from app.models.department import Department
-from app.models.student import StudentProfile, StudentStatus
-from app.models.password_reset import PasswordResetToken
+from app.main import app
 from app.models.audit import AuditLog
-from app.models.session import ClassSession, SessionStatus
-from app.models.attendance import AttendanceRecord, AttendanceStatus, MarkingMethod
+from app.models.department import Department
+from app.models.password_reset import PasswordResetToken
+from app.models.student import StudentProfile, StudentStatus
+from app.models.user import User, UserRole
 
 
 @pytest.fixture
@@ -209,12 +204,12 @@ class TestPasswordSecurity:
         db_session.add(reset_record)
         db_session.commit()
 
-        # First use — should succeed
-        r1 = client.post("/auth/reset-password", json={"token": token, "new_password": "NewPass123!"})
+        # Reset token test uses valid strong password
+        r1 = client.post("/auth/reset-password", json={"token": token, "new_password": "NewPass123!@"})
         assert r1.status_code == 200
 
         # Second use — should fail
-        r2 = client.post("/auth/reset-password", json={"token": token, "new_password": "AnotherPass1!"})
+        r2 = client.post("/auth/reset-password", json={"token": token, "new_password": "AnotherPass1!@"})
         assert r2.status_code == 400
 
     def test_expired_reset_token(self, client: TestClient, security_data, db_session: Session):
@@ -229,7 +224,7 @@ class TestPasswordSecurity:
         db_session.add(reset_record)
         db_session.commit()
 
-        r = client.post("/auth/reset-password", json={"token": token, "new_password": "NewPass123!"})
+        r = client.post("/auth/reset-password", json={"token": token, "new_password": "NewPass123!@"})
         assert r.status_code == 400
 
     def test_password_not_in_response(self, client: TestClient, security_data):
@@ -240,7 +235,7 @@ class TestPasswordSecurity:
         assert "password" not in str(body).lower() or "password_hash" not in str(body)
 
     def test_short_password_rejected(self, client: TestClient, security_data):
-        """Pydantic min_length=8 constraint on new_password should reject short passwords."""
+        """Pydantic min_length=10 constraint on new_password should reject short passwords."""
         headers = {"Authorization": f"Bearer {security_data['admin_token']}"}
         r = client.post("/auth/change-password",
                         json={"current_password": "Admin123!", "new_password": "short"},
@@ -377,12 +372,15 @@ class TestAuditLogSafety:
         }, headers=headers)
         assert r.status_code == 200
 
-        # Check audit log entries for this action
         logs = db_session.query(AuditLog).filter(AuditLog.action == "create_hod").all()
         for log_entry in logs:
             if log_entry.new_value:
                 assert "password" not in log_entry.new_value.lower()
                 assert "hash" not in log_entry.new_value.lower()
+
+    def test_health_no_credentials_exposed_v2(self, client: TestClient):
+        r = client.get("/health")
+        assert settings.JWT_SECRET_KEY not in r.text
 
 
 # ============================================================
@@ -397,7 +395,8 @@ class TestSecurityHeaders:
         assert r.headers.get("X-Content-Type-Options") == "nosniff"
         assert r.headers.get("X-Frame-Options") == "DENY"
         assert "default-src" in r.headers.get("Content-Security-Policy", "")
-        assert r.headers.get("X-XSS-Protection") == "1; mode=block"
+        assert r.headers.get("Referrer-Policy") == "strict-origin-when-cross-origin"
+        assert "camera=(self)" in r.headers.get("Permissions-Policy", "")
 
 
 # ============================================================

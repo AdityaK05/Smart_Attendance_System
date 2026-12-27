@@ -1,7 +1,9 @@
-from sqlalchemy import Column, Integer, String, Boolean, ForeignKey
-from sqlalchemy.orm import relationship
 from pgvector.sqlalchemy import Vector
+from sqlalchemy import Boolean, Column, ForeignKey, Integer, String
+from sqlalchemy.orm import relationship
+
 from .base import Base, TimestampMixin
+
 
 class FaceEmbedding(TimestampMixin, Base):
     __tablename__ = "face_embeddings"

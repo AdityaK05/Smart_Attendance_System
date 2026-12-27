@@ -1,6 +1,8 @@
-from sqlalchemy import Column, Integer, String, ForeignKey, DateTime
+from sqlalchemy import Column, DateTime, ForeignKey, Integer, String
 from sqlalchemy.orm import relationship
+
 from .base import Base, TimestampMixin
+
 
 class PasswordResetToken(TimestampMixin, Base):
     __tablename__ = "password_reset_tokens"
